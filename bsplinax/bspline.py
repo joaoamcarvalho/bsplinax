@@ -21,10 +21,7 @@ def bspline_basis(
 
     # ----- degree-0 basis (one per knot interval) -----
     B_rows = [None] * (degree + 1)
-    B0 = jnp.where(
-        (s >= knots[:-1]) & (s < knots[1:]),
-        1.0, 0.0
-    )
+    B0 = jnp.where((s >= knots[:-1]) & (s < knots[1:]), 1.0, 0.0)
     B_rows[0] = B0  # length m-1 = n + degree
 
     # ----- Cox–de Boor recursion -----
@@ -48,41 +45,7 @@ def bspline_basis(
     if type_bspline == "clamped":
         B_s = B_s.at[-1].set(jnp.where(s == knots[-1], 1.0, B_s[-1]))
 
-    # ----- Derivatives (using the same triangular rows) -----
-    def dB(k: int, i: int):
-        if k == 0:
-            return 0.0
-        m1 = knots[i + k] - knots[i]
-        m2 = knots[i + k + 1] - knots[i + 1]
-        term1 = jnp.where(m1 != 0, B_rows[k - 1][i] / m1, 0.0)
-        term2 = jnp.where(m2 != 0, B_rows[k - 1][i + 1] / m2, 0.0)
-        return k * (term1 - term2)
-
-    def ddB(k: int, i: int):
-        if k <= 1:
-            return 0.0
-        m1 = knots[i + k] - knots[i]
-        m2 = knots[i + k + 1] - knots[i + 1]
-        return k * (
-            jnp.where(m1 != 0, dB(k - 1, i) / m1, 0.0)
-            - jnp.where(m2 != 0, dB(k - 1, i + 1) / m2, 0.0)
-        )
-
-    def dddB(k: int, i: int):
-        if k <= 2:
-            return 0.0
-        m1 = knots[i + k] - knots[i]
-        m2 = knots[i + k + 1] - knots[i + 1]
-        return k * (
-            jnp.where(m1 != 0, ddB(k - 1, i) / m1, 0.0)
-            - jnp.where(m2 != 0, ddB(k - 1, i + 1) / m2, 0.0)
-        )
-
-    dB_ds   = jnp.array([dB(degree, i)   for i in range(num_control_points)])
-    d2B_ds2 = jnp.array([ddB(degree, i)  for i in range(num_control_points)])
-    d3B_ds3 = jnp.array([dddB(degree, i) for i in range(num_control_points)])
-
-    return B_s, dB_ds, d2B_ds2, d3B_ds3
+    return B_s
 
 
 class BsplineBasis(abc.ABC):
@@ -118,15 +81,37 @@ class BsplineBasis(abc.ABC):
         self.type_bspline = type_bspline
 
         # Evaluate B-spline bases and derivatives at all phase points
-        ss = jnp.linspace(0.0, 1.0, self.num_phase_points)
+        self.ss = jnp.linspace(0.0, 1.0, self.num_phase_points)
         
-        # Vectorized version over multiple values of phases s
         # Each basis matrix has dimensions (num_phase_points, num_control_points)
-        _basis = jax.vmap(lambda s: bspline_basis(self.degree, self.knots, s, type_bspline=self.type_bspline))(ss)
-        self.B = _basis[0]
-        self.dB_ds = _basis[1]
-        self.d2B_ds2 = _basis[2]
-        self.d3B_ds3 = _basis[3]
+        def basis_at_s(s):
+            B_s = bspline_basis(self.degree, self.knots, s, type_bspline=self.type_bspline)
+            return B_s
+
+        self.B = jax.vmap(basis_at_s)(self.ss)
+
+        # Compute derivatives using autograd
+        def basis_i_at_s(s, i):
+            B_s = bspline_basis(self.degree, self.knots, s, type_bspline=self.type_bspline)
+            return B_s[i]
+
+        # dB_ds: shape (num_phase_points, num_control_points)
+        self.dB_ds = jnp.stack([
+            jax.vmap(jax.grad(lambda s: basis_i_at_s(s, i)))(self.ss)
+            for i in range(self.num_control_points)
+        ], axis=-1)
+
+        # d2B_ds2: second derivative
+        self.d2B_ds2 = jnp.stack([
+            jax.vmap(jax.grad(jax.grad(lambda s: basis_i_at_s(s, i))))(self.ss)
+            for i in range(self.num_control_points)
+        ], axis=-1)
+
+        # d3B_ds3: third derivative
+        self.d3B_ds3 = jnp.stack([
+            jax.vmap(jax.grad(jax.grad(jax.grad(lambda s: basis_i_at_s(s, i)))))(self.ss)
+            for i in range(self.num_control_points)
+        ], axis=-1)
         
 
 class BsplineBasisClamped(BsplineBasis):
@@ -139,9 +124,11 @@ if __name__ == "__main__":
     # plot bspline basis
     for bspline_class in [BsplineBasis, BsplineBasisClamped]:
         for degree, num_control_points in [
-            (0, 1), (0, 3),
-            (1, 3),
-            (2, 4), (3, 5), (3, 7), (4, 8), (5, 10)
+            # (0, 1), (0, 3),
+            # (1, 3),
+            # (2, 4), 
+            (3, 5),
+            # (3, 7), (4, 8), (5, 10)
             ]:
             fig, ax = plt.subplots(1, 1, figsize=(8, 6))
             bspline = bspline_class(degree=degree, num_control_points=num_control_points, num_phase_points=248)
@@ -165,5 +152,5 @@ if __name__ == "__main__":
             ax.set_ylabel('B_i(s)')
             ax.legend(loc='lower center', bbox_to_anchor=(0.5, -0.4), ncol=min(B.shape[1], 5), fontsize=8)
             fig.tight_layout()
-            plt.show()
+    plt.show()
 
