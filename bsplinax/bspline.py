@@ -143,7 +143,7 @@ if __name__ == "__main__":
     
     # plot 2D curve
     bspline = BsplineBasisClamped(degree=5, num_control_points=12, num_phase_points=1024)
-    control_points = jnp.array([[0.0, 0.0], [0.1, 0.1], [0.3, 0.3], [0.6, 0.6], [0.8, 0.8], [1.0, 1.0]])
+    control_points = jnp.array([[0.0, 0.0], [0.2, 0.2], [0.4, 0.9], [0.6, 0.6], [0.8, 0.8], [1.0, 1.0]])
     # repeat control points for initial and final velocity and acceleration
     control_points = jnp.concatenate([
         control_points[:1], control_points[:1], control_points[:1],
