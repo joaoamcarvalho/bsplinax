@@ -118,7 +118,7 @@ def test_bspline_partition_of_unity_param(type_bspline: str):
     s_values = jnp.linspace(knots[degree] + margin, knots[-degree-1] - margin, 17)
 
     for s in s_values:
-        B_s, _, _, _ = bspline_basis(degree, knots, s)
+        B_s, _, _, _ = bspline_basis_raw(degree, knots, s)
         total = jnp.sum(B_s)
         assert jnp.isclose(total, 1.0, atol=1e-6), f"type={type_bspline}, s={s}, sum={total}"
 
@@ -152,8 +152,8 @@ def test_bspline_derivative_consistency_param(type_bspline):
         rtol, atol = 1e-2, 1e-3
     
     for s in s_values:
-        _, dB_ds, _, _ = bspline_basis(degree, knots, s)
-        dB_num = finite_diff(bspline_basis, degree, knots, s, eps=1e-5)
+        _, dB_ds, _, _ = bspline_basis_raw(degree, knots, s)
+        dB_num = finite_diff(bspline_basis_raw, degree, knots, s, eps=1e-5)
 
         assert jnp.allclose(dB_ds, dB_num, rtol=rtol, atol=atol), (
             f"type={type_bspline}\n, s={s}\n, dB_ds={dB_ds}\n, dB_num={dB_num}"

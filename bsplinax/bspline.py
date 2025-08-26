@@ -1,50 +1,57 @@
 import abc
+from functools import partial
 import jax
 import jax.numpy as jnp
 
 
-def bspline_basis(
-    degree: int,
-    knots: jnp.ndarray,
-    s: float,
-    type_bspline: str = "standard"
-):
-    """
-    Compute B-spline basis and derivatives at a single phase s.
-    """
-    assert type_bspline in ["standard", "clamped"], f"Invalid B-spline type {type_bspline}"
+def _safe_div(num, den):
+    den_safe = jnp.where(den == 0.0, 1.0, den)
+    return (num / den_safe) * (den != 0.0)
 
-    m = len(knots)
-    num_control_points = m - degree - 1  # n
-    # Row k should have length: n + degree - k
-    row_len = lambda k: num_control_points + degree - k
 
-    # ----- degree-0 basis (one per knot interval) -----
-    B_rows = [None] * (degree + 1)
-    B0 = jnp.where((s >= knots[:-1]) & (s < knots[1:]), 1.0, 0.0)
-    B_rows[0] = B0  # length m-1 = n + degree
+@partial(jax.jit, static_argnames=('degree', 'is_clamped'))
+def bspline_basis(s: float, degree: int, knots: jnp.ndarray, is_clamped: bool):
+    m = knots.shape[0]
+    n = m - degree - 1
+    last_row_len = m - 1
 
-    # ----- Cox–de Boor recursion -----
-    for k in range(1, degree + 1):
-        L = row_len(k)               # number of functions on this row
-        Bk = jnp.zeros(L)
-        for i in range(L):
-            # left term
-            denom1 = knots[i + k] - knots[i]
-            a = jnp.where(denom1 != 0, (s - knots[i]) / denom1 * B_rows[k - 1][i], 0.0)
-            # right term
-            denom2 = knots[i + k + 1] - knots[i + 1]
-            b = jnp.where(denom2 != 0, (knots[i + k + 1] - s) / denom2 * B_rows[k - 1][i + 1], 0.0)
-            Bk = Bk.at[i].set(a + b)
-        B_rows[k] = Bk               # length shrinks by 1 each row
+    B = jnp.zeros((degree + 1, last_row_len), dtype=knots.dtype)
 
-    # Top row has exactly num_control_points entries
-    B_s = B_rows[degree]
+    # degree-0
+    t_left, t_right = knots[:-1], knots[1:]
+    B0 = ((s >= t_left) & (s < t_right)).astype(knots.dtype)
+    B = B.at[0].set(B0)
 
-    # Optional endpoint fix for clamped case so last basis hits 1 at s == knots[-1]
-    if type_bspline == "clamped":
-        B_s = B_s.at[-1].set(jnp.where(s == knots[-1], 1.0, B_s[-1]))
+    idx = jnp.arange(last_row_len)
 
+    def step_k(k, B_acc):
+        L = last_row_len - k
+        # safe gathers (no OOB even though we later mask tail)
+        t_i    = jnp.take(knots, idx,         mode='clip')
+        t_i_k  = jnp.take(knots, idx + k,     mode='clip')
+        t_i1   = jnp.take(knots, idx + 1,     mode='clip')
+        t_i_k1 = jnp.take(knots, idx + k + 1, mode='clip')
+
+        Bprev_i  = jnp.take(B_acc[k - 1], idx,       mode='clip')
+        Bprev_ip = jnp.take(B_acc[k - 1], idx + 1,   mode='clip')
+
+        a = _safe_div((s - t_i)    * Bprev_i,  (t_i_k  - t_i))
+        b = _safe_div((t_i_k1 - s) * Bprev_ip, (t_i_k1 - t_i1))
+
+        Bk_full = a + b
+        Bk = jnp.where(idx < L, Bk_full, 0.0)  # mask invalid tail
+        return B_acc.at[k].set(Bk)
+
+    B = jax.lax.fori_loop(1, degree + 1, step_k, B)
+    B_s = B[degree, :n]
+
+    # endpoint tweak for clamped
+    B_s = jax.lax.cond(
+        is_clamped,
+        lambda v: v.at[-1].set(jnp.where(s == knots[-1], 1.0, v[-1])),
+        lambda v: v,
+        B_s,
+    )
     return B_s
 
 
@@ -65,58 +72,34 @@ class BsplineBasis(abc.ABC):
         degree: int = 5,
         num_control_points: int = 16,
         num_phase_points: int = 1024,
-        type_bspline: str = "standard"
+        is_clamped: bool = False
     ):
         self.degree = degree
         self.num_control_points = num_control_points
         self.num_phase_points = num_phase_points
         self.m = self.degree + self.num_control_points + 1  # number of knots
 
-        if type_bspline == "standard":
-            self.knots = jnp.linspace(0.0, 1.0, self.m)
-        elif type_bspline == "clamped":
+        if is_clamped:
             self.knots = jnp.pad(jnp.linspace(0.0, 1.0, self.m - 2 * self.degree), (self.degree,), mode="edge")
         else:
-            raise ValueError(f"Unknown B-spline type: {type_bspline}")
-        self.type_bspline = type_bspline
+            self.knots = jnp.linspace(0.0, 1.0, self.m)
+        self.is_clamped = is_clamped
+        self.type_bspline = "clamped" if is_clamped else "standard"
 
         # Evaluate B-spline bases and derivatives at all phase points
         self.ss = jnp.linspace(0.0, 1.0, self.num_phase_points)
         
-        # Each basis matrix has dimensions (num_phase_points, num_control_points)
-        def basis_at_s(s):
-            B_s = bspline_basis(self.degree, self.knots, s, type_bspline=self.type_bspline)
-            return B_s
+        # basis and derivatives
+        f = lambda s: bspline_basis(s, self.degree, self.knots, self.is_clamped)
+        self.B = jax.vmap(f)(self.ss)
+        self.dB_ds = jax.vmap(jax.jacrev(f))(self.ss)
+        self.d2B_ds2 = jax.vmap(jax.jacrev(jax.jacrev(f)))(self.ss)
+        self.d3B_ds3 = jax.vmap(jax.jacrev(jax.jacrev(jax.jacrev(f))))(self.ss)
 
-        self.B = jax.vmap(basis_at_s)(self.ss)
-
-        # Compute derivatives using autograd
-        def basis_i_at_s(s, i):
-            B_s = bspline_basis(self.degree, self.knots, s, type_bspline=self.type_bspline)
-            return B_s[i]
-
-        # dB_ds: shape (num_phase_points, num_control_points)
-        self.dB_ds = jnp.stack([
-            jax.vmap(jax.grad(lambda s: basis_i_at_s(s, i)))(self.ss)
-            for i in range(self.num_control_points)
-        ], axis=-1)
-
-        # d2B_ds2: second derivative
-        self.d2B_ds2 = jnp.stack([
-            jax.vmap(jax.grad(jax.grad(lambda s: basis_i_at_s(s, i))))(self.ss)
-            for i in range(self.num_control_points)
-        ], axis=-1)
-
-        # d3B_ds3: third derivative
-        self.d3B_ds3 = jnp.stack([
-            jax.vmap(jax.grad(jax.grad(jax.grad(lambda s: basis_i_at_s(s, i)))))(self.ss)
-            for i in range(self.num_control_points)
-        ], axis=-1)
-        
 
 class BsplineBasisClamped(BsplineBasis):
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs, type_bspline="clamped")
+        super().__init__(*args, **kwargs, is_clamped=True)
 
 
 if __name__ == "__main__":
@@ -128,29 +111,71 @@ if __name__ == "__main__":
             # (1, 3),
             # (2, 4), 
             (3, 5),
-            # (3, 7), (4, 8), (5, 10)
+            # (3, 7), (4, 8),
+            # (5, 10)
             ]:
-            fig, ax = plt.subplots(1, 1, figsize=(8, 6))
+            fig, axs = plt.subplots(1, 4, figsize=(16, 4))
             bspline = bspline_class(degree=degree, num_control_points=num_control_points, num_phase_points=248)
             ss = jnp.linspace(0.0, 1.0, bspline.num_phase_points)
-            B = bspline.B
-            # plot basis functions
-            for i in range(B.shape[1]):
-                ax.plot(ss, B[:, i], label=f'B_{i}(s)')
-            # plot knots
-            ax.plot(bspline.knots, jnp.zeros_like(bspline.knots), 'x', color='red')
-            for knot in bspline.knots:
-                ax.axvline(knot, color='red', linestyle='--', alpha=0.3)
-            ax.set_title(
-                f"B-spline ({bspline.type_bspline}) basis functions\n"
+            for j, (ax, B) in enumerate(zip(axs.flatten(), [bspline.B, bspline.dB_ds, bspline.d2B_ds2, bspline.d3B_ds3])):
+                # plot basis functions
+                for i in range(B.shape[1]):
+                    ax.plot(ss, B[:, i], label=f'$B_{i}(s)$')
+                # plot knots
+                ax.plot(bspline.knots, jnp.zeros_like(bspline.knots), 'x', color='red')
+                for knot in bspline.knots:
+                    ax.axvline(knot, color='red', linestyle='--', alpha=0.3)
+                ax.set_title(
+                    f"d^{j}B/ds^{j}\n",
+                    fontsize=10
+                )
+                ax.set_xlabel('s')
+            fig.legend(loc='lower center', bbox_to_anchor=(0.5, -0.4), ncol=min(B.shape[1], 5), fontsize=8)
+            fig.suptitle(
+                f"B-spline ({bspline.type_bspline}) basis functions"
                 f" degree: {bspline.degree},"
                 f" num_control_points: {bspline.num_control_points},"
                 f" num_knots: {len(bspline.knots)}",
                 fontsize=10
             )
-            ax.set_xlabel('s')
-            ax.set_ylabel('B_i(s)')
-            ax.legend(loc='lower center', bbox_to_anchor=(0.5, -0.4), ncol=min(B.shape[1], 5), fontsize=8)
             fig.tight_layout()
     plt.show()
-
+    
+    # plot 2D curve
+    bspline = BsplineBasisClamped(degree=5, num_control_points=12, num_phase_points=1024)
+    control_points = jnp.array([[0.0, 0.0], [0.1, 0.1], [0.3, 0.3], [0.6, 0.6], [0.8, 0.8], [1.0, 1.0]])
+    # repeat control points for initial and final velocity and acceleration
+    control_points = jnp.concatenate([
+        control_points[:1], control_points[:1], control_points[:1],
+        control_points,
+        control_points[-1:], control_points[-1:], control_points[-1:]
+    ])
+    p = bspline.B @ control_points
+    fig, ax = plt.subplots(figsize=(8, 4))
+    ax.plot(p[:, 0], p[:, 1], label='B-spline curve')
+    ax.plot(control_points[:, 0], control_points[:, 1], 'x', color='red', label='Control points')
+    ax.legend()
+    ax.set_title(f"B-spline ({bspline.type_bspline}) curve")
+    ax.set_xlabel('x')
+    ax.set_ylabel('y')
+    plt.show()
+    
+    # plot in phase space
+    p = bspline.B @ control_points
+    dp_ds = bspline.dB_ds @ control_points
+    d2p_ds2 = bspline.d2B_ds2 @ control_points
+    d3p_ds3 = bspline.d3B_ds3 @ control_points
+    fig, axs = plt.subplots(control_points.shape[-1], 4, figsize=(8, 4))
+    ss = jnp.linspace(0.0, 1.0, bspline.num_phase_points)
+    axs[0, 0].plot(ss, p[:, 0], label='p_x(s)')
+    axs[1, 0].plot(ss, p[:, 1], label='p_y(s)')
+    axs[0, 1].plot(ss, dp_ds[:, 0], label='dp_x/ds(s)')
+    axs[1, 1].plot(ss, dp_ds[:, 1], label='dp_y/ds(s)')
+    axs[0, 2].plot(ss, d2p_ds2[:, 0], label='d2p_x/ds2(s)')
+    axs[1, 2].plot(ss, d2p_ds2[:, 1], label='d2p_y/ds2(s)')
+    axs[0, 3].plot(ss, d3p_ds3[:, 0], label='d3p_x/ds3(s)')
+    axs[1, 3].plot(ss, d3p_ds3[:, 1], label='d3p_y/ds3(s)')
+    for ax in axs.flatten():
+        ax.legend()
+        ax.set_xlabel('s')
+    plt.show()
