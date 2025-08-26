@@ -16,13 +16,13 @@ def finite_diff(B_func, degree, knots, s, eps=1e-5):
 def test_bspline_partition_of_unity_param(type_bspline: str):
     degree = 3
     num_control_points = 6
-    m = degree + num_control_points + 1  # total number of knots
+    m = degree + num_control_points + 1  # number of knots
 
     # create knot vector depending on type
     if type_bspline == "standard":
         knots = jnp.linspace(0.0, 3.0, m)
     elif type_bspline == "clamped":
-        # pad endpoints with repeated knots for clamped B-spline
+        # pad endpoints with repeated knots for clamped B-spline    
         knots = jnp.pad(
             jnp.linspace(0.0, 3.0, m - 2 * degree),
             (degree, degree),
@@ -45,7 +45,7 @@ def test_bspline_partition_of_unity_param(type_bspline: str):
 def test_bspline_derivative_consistency_param(type_bspline):
     degree = 3
     num_control_points = 6
-    m = degree + num_control_points + 1  # total number of knots
+    m = degree + num_control_points + 1  # number of knots
 
     # create knot vector depending on type
     if type_bspline == "standard":
