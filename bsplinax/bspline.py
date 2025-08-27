@@ -2,6 +2,7 @@ import abc
 from functools import partial
 import jax
 import jax.numpy as jnp
+jax.config.update("jax_default_matmul_precision", "high")
 
 
 @jax.jit
