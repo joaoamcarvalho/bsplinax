@@ -59,12 +59,12 @@ class BsplineBasis(abc.ABC):
     r"""
     Abstract base class for B-spline basis function matrices.
     We use the uniformly spaced knot vector u \in [0, 1], adapted if a clamped form is used.
-    Given a vector w \in R^{n_b} of control points, the Bspline basis matrices allow for computing paths and derivatives 
+    Given a vector w \in R^{n_b} of control points, the B-spline basis matrices allow for computing paths and derivatives 
     for a point in phase space s \in [0, 1].
-        p(s) = \sum_{i=0}^{n_b-1} w_i B_i(s)
-        dp/ds(s) = \sum_{i=0}^{n_b-1} w_i dB_ds_i(s)
+        p(s) = \sum_{i=0}^{n_b-1} B_i(s) w_i
+        dp/ds(s) = \sum_{i=0}^{n_b-1} dB_ds_i(s) w_i
         ...
-    Note that in this form dB_ds is not a "true" Bspline basis, because it does not satisfy the
+    Note that in this form dB_ds is not a "true" B-spline basis, because it does not satisfy the
     partition of unity property, since \sum_{i=0}^{n_b-1} dB_ds_i(s) != 0.
     """
     def __init__(
@@ -104,6 +104,7 @@ class BsplineBasisClamped(BsplineBasis):
 
 if __name__ == "__main__":
     import matplotlib.pyplot as plt
+    
     # plot bspline basis
     for bspline_class in [BsplineBasis, BsplineBasisClamped]:
         for degree, num_control_points in [
@@ -139,11 +140,10 @@ if __name__ == "__main__":
                 fontsize=10
             )
             fig.tight_layout()
-    plt.show()
     
     # plot 2D curve
     bspline = BsplineBasisClamped(degree=5, num_control_points=12, num_phase_points=1024)
-    control_points = jnp.array([[0.0, 0.0], [0.2, 0.2], [0.4, 0.9], [0.6, 0.6], [0.8, 0.8], [1.0, 1.0]])
+    control_points = jnp.array([[0.0, 0.0], [0.2, 0.2], [0.4, 0.4], [0.6, 0.6], [0.8, 0.8], [1.0, 1.0]])
     # repeat control points for initial and final velocity and acceleration
     control_points = jnp.concatenate([
         control_points[:1], control_points[:1], control_points[:1],
@@ -158,7 +158,6 @@ if __name__ == "__main__":
     ax.set_title(f"B-spline ({bspline.type_bspline}) curve")
     ax.set_xlabel('x')
     ax.set_ylabel('y')
-    plt.show()
     
     # plot in phase space
     p = bspline.B @ control_points
@@ -167,15 +166,15 @@ if __name__ == "__main__":
     d3p_ds3 = bspline.d3B_ds3 @ control_points
     fig, axs = plt.subplots(control_points.shape[-1], 4, figsize=(8, 4))
     ss = jnp.linspace(0.0, 1.0, bspline.num_phase_points)
-    axs[0, 0].plot(ss, p[:, 0], label='p_x(s)')
-    axs[1, 0].plot(ss, p[:, 1], label='p_y(s)')
-    axs[0, 1].plot(ss, dp_ds[:, 0], label='dp_x/ds(s)')
-    axs[1, 1].plot(ss, dp_ds[:, 1], label='dp_y/ds(s)')
-    axs[0, 2].plot(ss, d2p_ds2[:, 0], label='d2p_x/ds2(s)')
-    axs[1, 2].plot(ss, d2p_ds2[:, 1], label='d2p_y/ds2(s)')
-    axs[0, 3].plot(ss, d3p_ds3[:, 0], label='d3p_x/ds3(s)')
-    axs[1, 3].plot(ss, d3p_ds3[:, 1], label='d3p_y/ds3(s)')
-    for ax in axs.flatten():
-        ax.legend()
-        ax.set_xlabel('s')
+    for i in range(p.shape[-1]):
+        axs[i, 0].plot(ss, p[:, i], label=f'p_{i}(s)')
+        axs[i, 1].plot(ss, dp_ds[:, i], label=f'dp_{i}/ds(s)')
+        axs[i, 2].plot(ss, d2p_ds2[:, i], label=f'd2p_{i}/ds2(s)')
+        axs[i, 3].plot(ss, d3p_ds3[:, i], label=f'd3p_{i}/ds3(s)')
+    for i in range(axs.shape[-1]):
+        axs[0, i].set_ylabel(f'd^{i}p/ds^{i}(s)')
+        axs[-1, i].set_xlabel('s')
+    for i in range(p.shape[-1]):
+        axs[i, 0].set_ylabel(f'd_{i}')
+    fig.tight_layout()
     plt.show()
