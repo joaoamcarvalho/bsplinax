@@ -99,12 +99,12 @@ class BsplineBasis(abc.ABC):
         self.degree = degree
         self.num_control_points = num_control_points
         self.num_phase_points = num_phase_points
-        self.m = self.degree + self.num_control_points + 1  # number of knots
+        self.num_knots = self.degree + self.num_control_points + 1
 
         if is_clamped:
-            self.knots = jnp.pad(jnp.linspace(0.0, 1.0, self.m - 2 * self.degree), (self.degree,), mode="edge")
+            self.knots = jnp.pad(jnp.linspace(0.0, 1.0, self.num_knots - 2 * self.degree), (self.degree,), mode="edge")
         else:
-            self.knots = jnp.linspace(0.0, 1.0, self.m)
+            self.knots = jnp.linspace(0.0, 1.0, self.num_knots)
         self.is_clamped = is_clamped
         self.type_bspline = "clamped" if is_clamped else "standard"
 
