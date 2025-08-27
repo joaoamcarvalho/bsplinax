@@ -4,16 +4,38 @@ import jax
 import jax.numpy as jnp
 
 
-def _safe_div(num, den):
+@jax.jit
+def _safe_div(
+    num: jnp.ndarray,
+    den: jnp.ndarray
+):
     den_safe = jnp.where(den == 0.0, 1.0, den)
     return (num / den_safe) * (den != 0.0)
 
 
 @partial(jax.jit, static_argnames=('degree', 'is_clamped'))
-def bspline_basis(s: float, degree: int, knots: jnp.ndarray, is_clamped: bool):
-    m = knots.shape[0]
-    n = m - degree - 1
-    last_row_len = m - 1
+def bspline_basis(
+    s: float,
+    knots: jnp.ndarray,
+    degree: int,
+    is_clamped: bool
+):
+    """
+    Compute the B-spline basis function values at a given phase s.
+
+    Args:
+        s (float): The phase parameter.
+        knots (jnp.ndarray): The knot vector.
+        degree (int): The degree of the B-spline.
+        is_clamped (bool): Whether the B-spline is clamped at the boundaries.
+
+    Returns:
+        jnp.ndarray: The B-spline basis function values at s.
+    """
+
+    num_knots = knots.shape[0]
+    num_control_points = num_knots - degree - 1
+    last_row_len = num_knots - 1
 
     B = jnp.zeros((degree + 1, last_row_len), dtype=knots.dtype)
 
@@ -43,7 +65,7 @@ def bspline_basis(s: float, degree: int, knots: jnp.ndarray, is_clamped: bool):
         return B_acc.at[k].set(Bk)
 
     B = jax.lax.fori_loop(1, degree + 1, step_k, B)
-    B_s = B[degree, :n]
+    B_s = B[degree, :num_control_points]
 
     # endpoint tweak for clamped
     B_s = jax.lax.cond(
@@ -71,7 +93,7 @@ class BsplineBasis(abc.ABC):
         self,
         degree: int = 5,
         num_control_points: int = 16,
-        num_phase_points: int = 1024,
+        num_phase_points: int = 2048,
         is_clamped: bool = False
     ):
         self.degree = degree
@@ -88,9 +110,9 @@ class BsplineBasis(abc.ABC):
 
         # Evaluate B-spline bases and derivatives at all phase points
         self.ss = jnp.linspace(0.0, 1.0, self.num_phase_points)
-        
-        # basis and derivatives
-        f = lambda s: bspline_basis(s, self.degree, self.knots, self.is_clamped)
+
+        # Store basis and derivatives matrices evaluated at all phase points
+        f = lambda s: bspline_basis(s, self.knots, self.degree, self.is_clamped)
         self.B = jax.vmap(f)(self.ss)
         self.dB_ds = jax.vmap(jax.jacrev(f))(self.ss)
         self.d2B_ds2 = jax.vmap(jax.jacrev(jax.jacrev(f)))(self.ss)
