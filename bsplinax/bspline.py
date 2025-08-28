@@ -13,7 +13,7 @@ def _safe_div(num: jnp.ndarray, den: jnp.ndarray):
 
 
 @partial(jax.jit, static_argnames=("degree", "is_clamped"))
-def bspline_basis(s: float, knots: jnp.ndarray, degree: int, is_clamped: bool):
+def bspline_basis_at_s(s: float, knots: jnp.ndarray, degree: int, is_clamped: bool):
     """
     Compute the B-spline basis function values at a given phase s.
 
@@ -61,7 +61,7 @@ def bspline_basis(s: float, knots: jnp.ndarray, degree: int, is_clamped: bool):
     B = jax.lax.fori_loop(1, degree + 1, step_k, B)
     B_s = B[degree, :num_control_points]
 
-    # endpoint tweak for clamped
+    # endpoint tweak for clamped B-spline
     B_s = jax.lax.cond(
         is_clamped,
         lambda v: v.at[-1].set(jnp.where(s == knots[-1], 1.0, v[-1])),
@@ -93,6 +93,8 @@ class BsplineBasis(abc.ABC):
         self.num_knots = self.degree + self.num_control_points + 1
 
         if is_clamped:
+            # Repeat degree+1 times the first and last knot points, to ensure the resulting B-spline path curve
+            # starts and ends at the first and last control points, respectively.
             self.knots = jnp.pad(jnp.linspace(0.0, 1.0, self.num_knots - 2 * self.degree), (self.degree,), mode="edge")
         else:
             self.knots = jnp.linspace(0.0, 1.0, self.num_knots)
@@ -103,7 +105,7 @@ class BsplineBasis(abc.ABC):
         self.ss = jnp.linspace(0.0, 1.0, self.num_phase_points)
 
         # Store basis and derivatives matrices evaluated at all phase points
-        f = lambda s: bspline_basis(s, self.knots, self.degree, self.is_clamped)
+        f = lambda s: bspline_basis_at_s(s, self.knots, self.degree, self.is_clamped)
         self.B = jax.vmap(f)(self.ss)
         self.dB_ds = jax.vmap(jax.jacrev(f))(self.ss)
         self.d2B_ds2 = jax.vmap(jax.jacrev(jax.jacrev(f)))(self.ss)
@@ -121,10 +123,15 @@ if __name__ == "__main__":
     # plot bspline basis
     for bspline_class in [BsplineBasis, BsplineBasisClamped]:
         for degree, num_control_points in [
+            (0, 5),
+            (1, 5),
+            (2, 5),
+            (3, 5),
+            (4, 5),
             # (0, 1), (0, 3),
             # (1, 3),
             # (2, 4),
-            (3, 5),
+            # (3, 5),
             # (3, 7), (4, 8),
             # (5, 10)
         ]:
@@ -156,18 +163,11 @@ if __name__ == "__main__":
     # plot 2D curve
     bspline = BsplineBasisClamped(degree=5, num_control_points=12, num_phase_points=1024)
     control_points = jnp.array([[0.0, 0.0], [0.2, 0.3], [0.5, 0.6], [0.4, 0.7], [0.7, 0.75], [1.0, 1.0]])
-    # repeat control points for initial and final velocity and acceleration
+    # repeat control points to set the initial and final velocities and accelerations to zero
     control_points = jnp.concatenate(
-        [
-            control_points[:1],
-            control_points[:1],
-            control_points[:1],
-            control_points,
-            control_points[-1:],
-            control_points[-1:],
-            control_points[-1:],
-        ]
+        [jnp.repeat(control_points[:1], 3, axis=0), control_points, jnp.repeat(control_points[-1:], 3, axis=0)]
     )
+    assert control_points.shape[0] == bspline.num_control_points
     p = bspline.B @ control_points
     dp_ds = bspline.dB_ds @ control_points
     fig, ax = plt.subplots(figsize=(6, 6))
@@ -213,7 +213,7 @@ if __name__ == "__main__":
         axs[i, 2].plot(ss, d2p_ds2[:, i], label=f"d2p_{i}/ds2(s)")
         axs[i, 3].plot(ss, d3p_ds3[:, i], label=f"d3p_{i}/ds3(s)")
     for i in range(axs.shape[-1]):
-        axs[0, i].set_ylabel(f"d^{i}p/ds^{i}(s)")
+        axs[0, i].set_title(f"d^{i}p/ds^{i}(s)")
         axs[-1, i].set_xlabel("s")
     for i in range(p.shape[-1]):
         axs[i, 0].set_ylabel(f"d_{i}")
