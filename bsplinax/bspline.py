@@ -61,7 +61,7 @@ def bspline_basis_at_s(s: float, knots: jnp.ndarray, degree: int, is_clamped: bo
     B = jax.lax.fori_loop(1, degree + 1, step_k, B)
     B_s = B[degree, :num_control_points]
 
-    # endpoint tweak for clamped B-spline
+    # Endpoint tweak for clamped B-spline
     B_s = jax.lax.cond(
         is_clamped,
         lambda v: v.at[-1].set(jnp.where(s == knots[-1], 1.0, v[-1])),
@@ -111,6 +111,13 @@ class BsplineBasis(abc.ABC):
         self.d2B_ds2 = jax.vmap(jax.jacrev(jax.jacrev(f)))(self.ss)
         self.d3B_ds3 = jax.vmap(jax.jacrev(jax.jacrev(jax.jacrev(f))))(self.ss)
 
+        # Endpoint tweak for clamped B-spline
+        # A B-spline is not defined for s = 1, so we copy the last valid derivative
+        if self.is_clamped:
+            self.dB_ds = self.dB_ds.at[-1].set(self.dB_ds[-2])
+            self.d2B_ds2 = self.d2B_ds2.at[-1].set(self.d2B_ds2[-2])
+            self.d3B_ds3 = self.d3B_ds3.at[-1].set(self.d3B_ds3[-2])
+
 
 class BsplineBasisClamped(BsplineBasis):
     def __init__(self, *args, **kwargs):
@@ -119,46 +126,6 @@ class BsplineBasisClamped(BsplineBasis):
 
 if __name__ == "__main__":
     import matplotlib.pyplot as plt
-
-    # plot bspline basis
-    for bspline_class in [BsplineBasis, BsplineBasisClamped]:
-        for degree, num_control_points in [
-            (0, 5),
-            (1, 5),
-            (2, 5),
-            (3, 5),
-            (4, 5),
-            # (0, 1), (0, 3),
-            # (1, 3),
-            # (2, 4),
-            # (3, 5),
-            # (3, 7), (4, 8),
-            # (5, 10)
-        ]:
-            fig, axs = plt.subplots(1, 4, figsize=(16, 4))
-            bspline = bspline_class(degree=degree, num_control_points=num_control_points, num_phase_points=248)
-            ss = jnp.linspace(0.0, 1.0, bspline.num_phase_points)
-            for j, (ax, B) in enumerate(
-                zip(axs.flatten(), [bspline.B, bspline.dB_ds, bspline.d2B_ds2, bspline.d3B_ds3])
-            ):
-                # plot basis functions
-                for i in range(B.shape[1]):
-                    ax.plot(ss, B[:, i], label=f"$B_{i}(s)$")
-                # plot knots
-                ax.plot(bspline.knots, jnp.zeros_like(bspline.knots), "x", color="red")
-                for knot in bspline.knots:
-                    ax.axvline(knot, color="red", linestyle="--", alpha=0.3)
-                ax.set_title(f"d^{j}B/ds^{j}\n", fontsize=10)
-                ax.set_xlabel("s")
-            fig.legend(loc="lower center", bbox_to_anchor=(0.5, -0.4), ncol=min(B.shape[1], 5), fontsize=8)
-            fig.suptitle(
-                f"B-spline ({bspline.type_bspline}) basis functions"
-                f" degree: {bspline.degree},"
-                f" num_control_points: {bspline.num_control_points},"
-                f" num_knots: {len(bspline.knots)}",
-                fontsize=10,
-            )
-            fig.tight_layout()
 
     # plot 2D curve
     bspline = BsplineBasisClamped(degree=5, num_control_points=12, num_phase_points=1024)
