@@ -1,10 +1,11 @@
-from bsplinax.bspline import BsplineBasisClamped
+import jax
+from bsplinax.bspline import BsplineBasisClamped, bspline_basis_at_s
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 
 
 if __name__ == "__main__":
-    bspline = BsplineBasisClamped(degree=5, num_control_points=10, num_phase_points=1024)
+    bspline = BsplineBasisClamped(degree=3, num_control_points=10, num_phase_points=1024)
     control_points = jnp.array([[0.0, 0.0], [0.2, 0.3], [0.5, 0.6], [0.4, 0.7], [0.7, 0.75], [1.0, 1.0]])
 
     # Repeat control points to set the start and end velocities and accelerations to zero
@@ -17,14 +18,21 @@ if __name__ == "__main__":
     dq_dt_start = jnp.array([1.0, 1.0])
     ds_dt_at_0 = 1.0
     dp_dt_at_basis_0_at_s_0 = bspline.dB_ds[0, 0] * ds_dt_at_0
-    control_points = control_points.at[1].set(control_points[0] - dq_dt_start / dp_dt_at_basis_0_at_s_0)
+    control_points = control_points.at[1].set(
+        # control_points[0] - dq_dt_start / dp_dt_at_basis_0_at_s_0
+        control_points[0]
+        + dq_dt_start / (bspline.degree * (bspline.num_control_points - bspline.degree))
+    )
 
     # Set the start acceleration
     d2q_dt2_start = jnp.array([0.0, 0.0])
     d2s_dt2_at_0 = 1.0
     d2p_dt2_at_basis_0_at_s_0 = bspline.d2B_ds2[0, 0] * d2s_dt2_at_0
+    h = 1 / (bspline.num_control_points - bspline.degree)
     control_points = control_points.at[2].set(
-        2 * control_points[1] - control_points[0] + d2q_dt2_start / d2p_dt2_at_basis_0_at_s_0
+        # 2 * control_points[1] - control_points[0] + d2q_dt2_start / d2p_dt2_at_basis_0_at_s_0
+        control_points[0]
+        + 2 * h / bspline.degree
     )
 
     # Set the end velocity
@@ -67,10 +75,17 @@ if __name__ == "__main__":
     ax.set_ylabel("y")
 
     # plot in phase space
-    p = bspline.B @ control_points
-    dp_ds = bspline.dB_ds @ control_points
-    d2p_ds2 = bspline.d2B_ds2 @ control_points
-    d3p_ds3 = bspline.d3B_ds3 @ control_points
+    p_fn = lambda s: bspline_basis_at_s(s, bspline.knots, bspline.degree, bspline.is_clamped) @ control_points
+    p = jax.vmap(p_fn)(bspline.ss)
+    dp_ds = jax.vmap(jax.jacrev(p_fn))(bspline.ss)
+    d2p_ds2 = jax.vmap(jax.jacrev(jax.jacrev(p_fn)))(bspline.ss)
+    d3p_ds3 = jax.vmap(jax.jacrev(jax.jacrev(jax.jacrev(p_fn)))(bspline.ss))
+
+    # p = bspline.B @ control_points
+    # dp_ds = bspline.dB_ds @ control_points
+    # d2p_ds2 = bspline.d2B_ds2 @ control_points
+    # d3p_ds3 = bspline.d3B_ds3 @ control_points
+
     fig, axs = plt.subplots(control_points.shape[-1], 4, figsize=(8, 4))
     ss = jnp.linspace(0.0, 1.0, bspline.num_phase_points)
     for i in range(p.shape[-1]):
@@ -85,3 +100,16 @@ if __name__ == "__main__":
         axs[i, 0].set_ylabel(f"d_{i}")
     fig.tight_layout()
     plt.show()
+
+
+# m = p + n + 1
+# delta = 1/(m-2p) = 1/(n-p+1)
+
+# c1  = delta/p * dy0 +c0 =
+#     = 1/(p * (n-p+1)) * dy0 + c0
+
+
+# h = 1/(n-p)
+
+# c1  = c0 + h/p dy0
+#     = c0 + 1/(p * (n-p)) * dy0

@@ -105,11 +105,11 @@ class BsplineBasis(abc.ABC):
         self.ss = jnp.linspace(0.0, 1.0, self.num_phase_points)
 
         # Store basis and derivatives matrices evaluated at all phase points
-        f = lambda s: bspline_basis_at_s(s, self.knots, self.degree, self.is_clamped)
-        self.B = jax.vmap(f)(self.ss)
-        self.dB_ds = jax.vmap(jax.jacrev(f))(self.ss)
-        self.d2B_ds2 = jax.vmap(jax.jacrev(jax.jacrev(f)))(self.ss)
-        self.d3B_ds3 = jax.vmap(jax.jacrev(jax.jacrev(jax.jacrev(f))))(self.ss)
+        self.f = lambda s: bspline_basis_at_s(s, self.knots, self.degree, self.is_clamped)
+        self.B = jax.vmap(self.f)(self.ss)
+        self.dB_ds = jax.vmap(jax.jacrev(self.f))(self.ss)
+        self.d2B_ds2 = jax.vmap(jax.jacrev(jax.jacrev(self.f)))(self.ss)
+        self.d3B_ds3 = jax.vmap(jax.jacrev(jax.jacrev(jax.jacrev(self.f))))(self.ss)
 
         # Endpoint tweak for clamped B-spline
         # A B-spline is not defined for s = 1, so we copy the last valid derivative
