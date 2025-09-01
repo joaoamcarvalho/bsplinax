@@ -36,11 +36,13 @@ class PhaseTime(abc.ABC):
         ratio = tt_tmp[-1] / self.trajectory_duration
 
         # r(s) = ds/dt(s)
+        # TODO - check ratio
         self.r = rs_tmp * ratio
         # r(s)^-1 = dt/ds
         self.r_inv = 1.0 / self.r
 
         # derivatives
+        # TODO - check ratio
         self.dr_ds = self.dr_ds_fn(self.ss) * ratio
         self.d2r_ds2 = self.d2r_ds2_fn(self.ss) * ratio
 
