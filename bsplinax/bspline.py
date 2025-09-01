@@ -1,5 +1,6 @@
 import abc
 from functools import partial
+
 import jax
 import jax.numpy as jnp
 
@@ -88,9 +89,8 @@ class BsplineBasis(abc.ABC):
         self.num_control_points = num_control_points
         self.is_clamped = is_clamped
         self.type_bspline = "clamped" if is_clamped else "standard"
-        self.num_knots_intervals = (
-            self.num_control_points + self.degree
-        )  # u = [u_0, ..., u_m], num_knots_intervals := m
+        # u = [u_0, ..., u_m], num_knots_intervals := m
+        self.num_knots_intervals = self.num_control_points + self.degree
         self.num_knots = self.num_knots_intervals + 1
         self.num_phase_points = num_phase_points
 
