@@ -35,7 +35,7 @@ class PhaseTime(abc.ABC):
         tt_tmp = convert_r_to_t(rs_tmp)
         ratio = tt_tmp[-1] / self.trajectory_duration
 
-        # r(s) = ds/dt
+        # r(s) = ds/dt(s)
         self.r = rs_tmp * ratio
         # r(s)^-1 = dt/ds
         self.r_inv = 1.0 / self.r
