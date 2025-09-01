@@ -84,6 +84,7 @@ class BsplineBasis(abc.ABC):
         num_control_points: int = 16,
         is_clamped: bool = False,
         num_phase_points: int = 1024,
+        **kwargs,
     ):
         self.degree = degree
         self.num_control_points = num_control_points
