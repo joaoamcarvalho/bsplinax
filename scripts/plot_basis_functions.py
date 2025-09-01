@@ -4,13 +4,13 @@ if __name__ == "__main__":
     from bsplinax.bspline import BsplineBasis, BsplineBasisClamped
 
     # plot bspline basis
-    for bspline_class in [BsplineBasis, BsplineBasisClamped]:
+    for bspline_class in [BsplineBasisClamped]:
         for degree, num_control_points in [
-            (0, 5),
-            (1, 5),
-            (2, 5),
-            (3, 5),
-            (4, 5),
+            # (0, 5),
+            # (1, 5),
+            # (2, 5),
+            # (3, 5),
+            (4, 8),
             # (0, 1), (0, 3),
             # (1, 3),
             # (2, 4),

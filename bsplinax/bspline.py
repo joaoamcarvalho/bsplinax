@@ -12,8 +12,8 @@ def _safe_div(num: jnp.ndarray, den: jnp.ndarray):
     return (num / den_safe) * (den != 0.0)
 
 
-@partial(jax.jit, static_argnames=("degree", "is_clamped"))
-def bspline_basis_at_s(s: float, knots: jnp.ndarray, degree: int, is_clamped: bool):
+@partial(jax.jit, static_argnames=("degree"))
+def bspline_basis_at_s(s: float, knots: jnp.ndarray, degree: int):
     """
     Compute the B-spline basis function values at a given phase s.
 
@@ -34,8 +34,8 @@ def bspline_basis_at_s(s: float, knots: jnp.ndarray, degree: int, is_clamped: bo
     B = jnp.zeros((degree + 1, last_row_len), dtype=knots.dtype)
 
     # degree-0
-    t_left, t_right = knots[:-1], knots[1:]
-    B0 = ((s >= t_left) & (s < t_right)).astype(knots.dtype)
+    u_left, u_right = knots[:-1], knots[1:]
+    B0 = ((s >= u_left) & (s < u_right)).astype(knots.dtype)
     B = B.at[0].set(B0)
 
     idx = jnp.arange(last_row_len)
@@ -43,16 +43,16 @@ def bspline_basis_at_s(s: float, knots: jnp.ndarray, degree: int, is_clamped: bo
     def step_k(k, B_acc):
         L = last_row_len - k
         # safe gathers (no OOB even though we later mask tail)
-        t_i = jnp.take(knots, idx, mode="clip")
-        t_i_k = jnp.take(knots, idx + k, mode="clip")
-        t_i1 = jnp.take(knots, idx + 1, mode="clip")
-        t_i_k1 = jnp.take(knots, idx + k + 1, mode="clip")
+        u_i = jnp.take(knots, idx, mode="clip")
+        u_i_k = jnp.take(knots, idx + k, mode="clip")
+        u_i1 = jnp.take(knots, idx + 1, mode="clip")
+        u_i_k1 = jnp.take(knots, idx + k + 1, mode="clip")
 
         Bprev_i = jnp.take(B_acc[k - 1], idx, mode="clip")
         Bprev_ip = jnp.take(B_acc[k - 1], idx + 1, mode="clip")
 
-        a = _safe_div((s - t_i) * Bprev_i, (t_i_k - t_i))
-        b = _safe_div((t_i_k1 - s) * Bprev_ip, (t_i_k1 - t_i1))
+        a = _safe_div((s - u_i) * Bprev_i, (u_i_k - u_i))
+        b = _safe_div((u_i_k1 - s) * Bprev_ip, (u_i_k1 - u_i1))
 
         Bk_full = a + b
         Bk = jnp.where(idx < L, Bk_full, 0.0)  # mask invalid tail
@@ -61,13 +61,6 @@ def bspline_basis_at_s(s: float, knots: jnp.ndarray, degree: int, is_clamped: bo
     B = jax.lax.fori_loop(1, degree + 1, step_k, B)
     B_s = B[degree, :num_control_points]
 
-    # Endpoint tweak for clamped B-spline
-    B_s = jax.lax.cond(
-        is_clamped,
-        lambda v: v.at[-1].set(jnp.where(s == knots[-1], 1.0, v[-1])),
-        lambda v: v,
-        B_s,
-    )
     return B_s
 
 
@@ -85,38 +78,75 @@ class BsplineBasis(abc.ABC):
     """
 
     def __init__(
-        self, degree: int = 5, num_control_points: int = 16, num_phase_points: int = 2048, is_clamped: bool = False
+        self,
+        degree: int = 5,
+        num_control_points: int = 16,
+        is_clamped: bool = False,
+        num_phase_points: int = 2048,
     ):
         self.degree = degree
         self.num_control_points = num_control_points
-        self.num_phase_points = num_phase_points
-        self.num_knots = self.degree + self.num_control_points + 1
-
-        if is_clamped:
-            # Repeat degree+1 times the first and last knot points, to ensure the resulting B-spline path curve
-            # starts and ends at the first and last control points, respectively.
-            self.knots = jnp.pad(jnp.linspace(0.0, 1.0, self.num_knots - 2 * self.degree), (self.degree,), mode="edge")
-        else:
-            self.knots = jnp.linspace(0.0, 1.0, self.num_knots)
         self.is_clamped = is_clamped
         self.type_bspline = "clamped" if is_clamped else "standard"
+        self.num_knots_intervals = (
+            self.num_control_points + self.degree
+        )  # u = [u_0, ..., u_m], num_knots_intervals := m
+        self.num_knots = self.num_knots_intervals + 1
+        self.num_phase_points = num_phase_points
+
+        # Build knots vector
+        if is_clamped:
+            # Repeat degree times the first and last knot points, for setting boundary conditions.
+            self.knots = jnp.pad(
+                jnp.linspace(0.0, 1.0, self.num_control_points - self.degree + 1),
+                (self.degree, self.degree),
+                mode="edge",
+            )
+        else:
+            self.knots = jnp.linspace(0.0, 1.0, self.num_knots)
 
         # Evaluate B-spline bases and derivatives at all phase points
         self.ss = jnp.linspace(0.0, 1.0, self.num_phase_points)
 
         # Store basis and derivatives matrices evaluated at all phase points
-        self.f = lambda s: bspline_basis_at_s(s, self.knots, self.degree, self.is_clamped)
-        self.B = jax.vmap(self.f)(self.ss)
-        self.dB_ds = jax.vmap(jax.jacrev(self.f))(self.ss)
-        self.d2B_ds2 = jax.vmap(jax.jacrev(jax.jacrev(self.f)))(self.ss)
-        self.d3B_ds3 = jax.vmap(jax.jacrev(jax.jacrev(jax.jacrev(self.f))))(self.ss)
+        f_aux = lambda s: bspline_basis_at_s(s, self.knots, self.degree)
+        self.B = jax.vmap(f_aux)(self.ss)
+        self.dB_ds = jax.vmap(jax.jacrev(f_aux))(self.ss)
+        self.d2B_ds2 = jax.vmap(jax.jacrev(jax.jacrev(f_aux)))(self.ss)
+        self.d3B_ds3 = jax.vmap(jax.jacrev(jax.jacrev(jax.jacrev(f_aux))))(self.ss)
 
-        # Endpoint tweak for clamped B-spline
-        # A B-spline is not defined for s = 1, so we copy the last valid derivative
-        if self.is_clamped:
-            self.dB_ds = self.dB_ds.at[-1].set(self.dB_ds[-2])
-            self.d2B_ds2 = self.d2B_ds2.at[-1].set(self.d2B_ds2[-2])
-            self.d3B_ds3 = self.d3B_ds3.at[-1].set(self.d3B_ds3[-2])
+        # There is a discontinuity at the last knot point (s=1), so derivatives from
+        # automatic differentiation are not well defined. We set them manually.
+        # https://github.com/pkicki/cnp-b/blob/dd96d2c2e036613f52d170e6a876e9771b593bff/utils/bspline.py
+        if is_clamped:
+            # B
+            self.B = self.B.at[-1, -1].set(1.0)
+            # dB_ds
+            self.dB_ds = self.dB_ds.at[-1, -1].set((self.num_knots_intervals - 2 * self.degree) * self.degree)
+            self.dB_ds = self.dB_ds.at[-1, -2].set(-1.0 * (self.num_knots_intervals - 2 * self.degree) * self.degree)
+            # d2B_ds2
+            self.d2B_ds2 = self.d2B_ds2.at[-1, -1].set(
+                2 * self.degree * (self.num_knots_intervals - 2 * self.degree) ** 2 * (self.degree - 1) / 2
+            )
+            self.d2B_ds2 = self.d2B_ds2.at[-1, -2].set(
+                -3 * self.degree * (self.num_knots_intervals - 2 * self.degree) ** 2 * (self.degree - 1) / 2
+            )
+            self.d2B_ds2 = self.d2B_ds2.at[-1, -3].set(
+                self.degree * (self.num_knots_intervals - 2 * self.degree) ** 2 * (self.degree - 1) / 2
+            )
+            # d3B_ds3
+            self.d3B_ds3 = self.d3B_ds3.at[-1, -1].set(
+                6 * self.degree * (self.num_knots_intervals - 2 * self.degree) ** 3 * (self.degree - 2)
+            )
+            self.d3B_ds3 = self.d3B_ds3.at[-1, -2].set(
+                -10.5 * self.degree * (self.num_knots_intervals - 2 * self.degree) ** 3 * (self.degree - 2)
+            )
+            self.d3B_ds3 = self.d3B_ds3.at[-1, -3].set(
+                5.5 * self.degree * (self.num_knots_intervals - 2 * self.degree) ** 3 * (self.degree - 2)
+            )
+            self.d3B_ds3 = self.d3B_ds3.at[-1, -4].set(
+                -1.0 * self.degree * (self.num_knots_intervals - 2 * self.degree) ** 3 * (self.degree - 2)
+            )
 
 
 class BsplineBasisClamped(BsplineBasis):
