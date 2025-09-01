@@ -22,57 +22,68 @@ def convert_r_to_t(r: jnp.ndarray) -> jnp.ndarray:
 
 
 class PhaseTime(abc.ABC):
-    def __init__(self, trajectory_duration: float = 5.0, num_time_points: int = 128, **kwargs):  # seconds
+    def __init__(self, trajectory_duration: float = 5.0, num_time_points: int = 248, **kwargs):  # seconds
         self.trajectory_duration = trajectory_duration
         self.num_time_points = num_time_points
 
         # phase variable
-        self.s = jnp.linspace(0.0, 1.0, num_time_points)
+        self.ss = jnp.linspace(0.0, 1.0, num_time_points)
         self.ds = 1.0 / num_time_points
 
         # adjust r(s) to match the desired trajectory duration
-        rs_tmp = self.rs_fn(self.s)
-        t_tmp = convert_r_to_t(rs_tmp)
-        ratio = t_tmp[-1] / self.trajectory_duration
+        rs_tmp = self.r_fn(self.ss)
+        tt_tmp = convert_r_to_t(rs_tmp)
+        ratio = tt_tmp[-1] / self.trajectory_duration
 
         # r(s) = ds/dt
-        self.rs = rs_tmp * ratio
+        self.r = rs_tmp * ratio
         # r(s)^-1 = dt/ds
-        self.rs_inv = 1.0 / self.rs
+        self.r_inv = 1.0 / self.r
 
-        # dr(s)/ds
-        self.dr_ds = self.drs_ds_fn(self.s) * ratio
+        # derivatives
+        self.dr_ds = self.dr_ds_fn(self.ss) * ratio
+        self.d2r_ds2 = self.d2r_ds2_fn(self.ss) * ratio
 
         # time variable
-        self.t = convert_r_to_t(self.rs)
+        self.tt = convert_r_to_t(self.r)
 
     @abc.abstractmethod
-    def rs_fn(self, s: jnp.ndarray) -> jnp.ndarray:
-        """Implements r(s) = ds/dt as a function of s in [0, 1]."""
+    def r_fn(self, s: jnp.ndarray) -> jnp.ndarray:
+        """Implements r(s) = ds/dt as a function of s."""
         raise NotImplementedError
 
     @abc.abstractmethod
-    def drs_ds_fn(self, s: jnp.ndarray) -> jnp.ndarray:
-        """Implements dr(s)/ds as a function of s in [0, 1]."""
+    def dr_ds_fn(self, s: jnp.ndarray) -> jnp.ndarray:
+        """Implements dr(s)/ds as a function of s."""
+        raise NotImplementedError
+
+    @abc.abstractmethod
+    def d2r_ds2_fn(self, s: jnp.ndarray) -> jnp.ndarray:
+        """Implements d^2r(s)/ds^2 as a function of s."""
         raise NotImplementedError
 
     def phi_s(self, s: jnp.ndarray) -> jnp.ndarray:
-        """s in [0, 1]"""
+        r"""t = \phi(s)"""
         raise NotImplementedError
 
     def phi_inv_t(self, t: jnp.ndarray) -> jnp.ndarray:
-        """t in [0, T]"""
+        r"""s = \phi^{-1}(t)"""
         raise NotImplementedError
 
 
 class PhaseTimeLinear(PhaseTime):
-    # Phase and time evolving linearly with t = phi(s) = s * T
-    # where s in [0, 1] is the linearly evolving phase, and T is the trajectory duration
+    r"""
+    Linear phase-time mapping.
+    Phase and time evolving linearly with t = phi(s) = s * T, with T being the trajectory duration.
+    """
 
-    def rs_fn(self, s: jnp.ndarray) -> jnp.ndarray:
+    def r_fn(self, s: jnp.ndarray) -> jnp.ndarray:
         return jnp.ones_like(s) / self.trajectory_duration
 
-    def drs_ds_fn(self, s: jnp.ndarray) -> jnp.ndarray:
+    def dr_ds_fn(self, s: jnp.ndarray) -> jnp.ndarray:
+        return jnp.zeros_like(s)
+
+    def d2r_ds2_fn(self, s: jnp.ndarray) -> jnp.ndarray:
         return jnp.zeros_like(s)
 
     def phi_s(self, s: jnp.ndarray) -> jnp.ndarray:
@@ -83,8 +94,10 @@ class PhaseTimeLinear(PhaseTime):
 
 
 class PhaseTimeSigmoid(PhaseTime):
-    # "Sigmoid" relation between phase and time
-    # Prevents the velocity and acceleration to abruptly change at the start and end of the trajectory
+    r"""
+    ``Sigmoid"" phase-time mapping.
+    Prevents the velocity and acceleration to abruptly change at the start and end of the trajectory.
+    """
 
     def __init__(self, alpha: float = 2.1, **kwargs):
         assert alpha > 2, "alpha must be greater than 2"
@@ -92,10 +105,16 @@ class PhaseTimeSigmoid(PhaseTime):
         self.eps = 1.0
         super().__init__(**kwargs)
 
-    def rs_fn(self, s: jnp.ndarray) -> jnp.ndarray:
+    def r_fn(self, s: jnp.ndarray) -> jnp.ndarray:
         a = self.alpha
         return (4**a) * (s ** (a - 1)) * ((1 - s) ** (a - 1)) + self.eps
 
-    def drs_ds_fn(self, s: jnp.ndarray) -> jnp.ndarray:
+    def dr_ds_fn(self, s: jnp.ndarray) -> jnp.ndarray:
         a = self.alpha
         return (4**a) * (a - 1) * (s ** (a - 2) * (1 - s) ** (a - 1) - s ** (a - 1) * (1 - s) ** (a - 2))
+
+
+if __name__ == "__main__":
+    rs = jnp.ones(248) / 5.0
+    t = convert_r_to_t(rs)
+    phase_time_linear = PhaseTimeLinear(trajectory_duration=5.0, num_time_points=1024)
