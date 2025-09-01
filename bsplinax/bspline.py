@@ -67,14 +67,14 @@ def bspline_basis_at_s(s: float, knots: jnp.ndarray, degree: int):
 
 class BsplineBasis(abc.ABC):
     r"""
-    Abstract base class for B-spline basis function matrices.
-    We use the uniformly spaced knot vector u \in [0, 1], adapted if a clamped form is used.
-    Given a vector w \in R^{n_b} of control points, the B-spline basis matrices allow for computing paths and derivatives
-    for a point in phase space s \in [0, 1].
+    Abstract base class for B-spline basis function matrices (position, velocity, acceleration, jerk).
+    We use an uniformly spaced knot vector u \in [0, 1], adapted if a clamped B-spline is used.
+    Given a vector of control points w \in R^{n_b}, the B-spline basis matrices allow for computing paths
+    and derivatives for a point in phase space s \in [0, 1].
         p(s) = \sum_{i=0}^{n_b-1} B_i(s) w_i
         dp/ds(s) = \sum_{i=0}^{n_b-1} dB_ds_i(s) w_i
         ...
-    Note that in this form dB_ds is not a "true" B-spline basis, because it does not satisfy the
+    Note that in this form dB_ds is not a ``true" B-spline basis, because it does not satisfy the
     partition of unity property, since \sum_{i=0}^{n_b-1} dB_ds_i(s) != 0.
     """
 
@@ -83,7 +83,7 @@ class BsplineBasis(abc.ABC):
         degree: int = 5,
         num_control_points: int = 16,
         is_clamped: bool = False,
-        num_phase_points: int = 2048,
+        num_phase_points: int = 1024,
     ):
         self.degree = degree
         self.num_control_points = num_control_points
