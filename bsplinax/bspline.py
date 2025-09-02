@@ -97,7 +97,7 @@ class BsplineBasis(abc.ABC):
 
         # Build knots vector
         if is_clamped:
-            # Repeat degree times the first and last knot points, for setting boundary conditions.
+            # For setting boundary conditions, the first and last knot points should be repeated degree+1 times.
             self.knots = jnp.pad(
                 jnp.linspace(0.0, 1.0, self.num_control_points - self.degree + 1),
                 (self.degree, self.degree),

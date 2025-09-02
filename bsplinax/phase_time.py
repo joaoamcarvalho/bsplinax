@@ -22,46 +22,41 @@ def convert_r_to_t(r: jnp.ndarray) -> jnp.ndarray:
 
 
 class PhaseTime(abc.ABC):
-    def __init__(self, trajectory_duration: float = 5.0, num_time_points: int = 248, **kwargs):  # seconds
-        self.trajectory_duration = trajectory_duration
+    def __init__(self, total_duration: float = 5.0, num_time_points: int = 248, **kwargs):  # seconds
+        self.total_duration = total_duration
         self.num_time_points = num_time_points
 
         # phase variable
         self.ss = jnp.linspace(0.0, 1.0, num_time_points)
         self.ds = 1.0 / num_time_points
 
-        # adjust r(s) to match the desired trajectory duration
+        self.ratio = 1.0
+        # Given r(s)=ds/dt(s), we want t_1 = T (trajectory duration)
+        # But t_1 = \int_{0}^{1} dt/ds(s) ds = \int_{0}^{1} 1/r(s) ds = T_tmp
+        # Adjust r(s) such that T_tmp = T
         rs_tmp = self.r_fn(self.ss)
-        tt_tmp = convert_r_to_t(rs_tmp)
-        ratio = tt_tmp[-1] / self.trajectory_duration
+        T_tmp = convert_r_to_t(rs_tmp)[-1]
+        self.ratio = T_tmp / self.total_duration
 
-        # r(s) = ds/dt(s)
-        # TODO - check ratio
-        self.r = rs_tmp * ratio
-        # r(s)^-1 = dt/ds
+        # r(s)
+        self.r = self._r_fn(self.ss)
+        # r(s)^-1 = dt/ds(s)
         self.r_inv = 1.0 / self.r
 
-        # derivatives
-        # TODO - check ratio
-        self.dr_ds = self.dr_ds_fn(self.ss) * ratio
-        self.d2r_ds2 = self.d2r_ds2_fn(self.ss) * ratio
+        # derivatives wrt s
+        self.dr_ds = jax.vmap(jax.jacrev(self._r_fn))(self.ss)
+        self.d2r_ds2 = jax.vmap(jax.jacrev(jax.jacrev(self._r_fn)))(self.ss)
 
         # time variable
         self.tt = convert_r_to_t(self.r)
 
+    def _r_fn(self, s: jnp.ndarray) -> jnp.ndarray:
+        """Implements r(s) = ds/dt as a function of s, and corrects it to match the desired duration."""
+        return self.ratio * self.r_fn(s)
+
     @abc.abstractmethod
     def r_fn(self, s: jnp.ndarray) -> jnp.ndarray:
         """Implements r(s) = ds/dt as a function of s."""
-        raise NotImplementedError
-
-    @abc.abstractmethod
-    def dr_ds_fn(self, s: jnp.ndarray) -> jnp.ndarray:
-        """Implements dr(s)/ds as a function of s."""
-        raise NotImplementedError
-
-    @abc.abstractmethod
-    def d2r_ds2_fn(self, s: jnp.ndarray) -> jnp.ndarray:
-        """Implements d^2r(s)/ds^2 as a function of s."""
         raise NotImplementedError
 
     def phi_s(self, s: jnp.ndarray) -> jnp.ndarray:
@@ -76,23 +71,17 @@ class PhaseTime(abc.ABC):
 class PhaseTimeLinear(PhaseTime):
     r"""
     Linear phase-time mapping.
-    Phase and time evolving linearly with t = phi(s) = s * T, with T being the trajectory duration.
+    Phase and time evolving linearly with t = phi(s) = s * T, with T being the total duration.
     """
 
     def r_fn(self, s: jnp.ndarray) -> jnp.ndarray:
-        return jnp.ones_like(s) / self.trajectory_duration
-
-    def dr_ds_fn(self, s: jnp.ndarray) -> jnp.ndarray:
-        return jnp.zeros_like(s)
-
-    def d2r_ds2_fn(self, s: jnp.ndarray) -> jnp.ndarray:
-        return jnp.zeros_like(s)
+        return jnp.ones_like(s) / self.total_duration
 
     def phi_s(self, s: jnp.ndarray) -> jnp.ndarray:
-        return s * self.trajectory_duration
+        return s * self.total_duration
 
     def phi_inv_t(self, t: jnp.ndarray) -> jnp.ndarray:
-        return t / self.trajectory_duration
+        return t / self.total_duration
 
 
 class PhaseTimeSigmoid(PhaseTime):
@@ -111,12 +100,9 @@ class PhaseTimeSigmoid(PhaseTime):
         a = self.alpha
         return (4**a) * (s ** (a - 1)) * ((1 - s) ** (a - 1)) + self.eps
 
-    def dr_ds_fn(self, s: jnp.ndarray) -> jnp.ndarray:
-        a = self.alpha
-        return (4**a) * (a - 1) * (s ** (a - 2) * (1 - s) ** (a - 1) - s ** (a - 1) * (1 - s) ** (a - 2))
-
 
 if __name__ == "__main__":
     rs = jnp.ones(248) / 5.0
     t = convert_r_to_t(rs)
-    phase_time_linear = PhaseTimeLinear(trajectory_duration=5.0, num_time_points=1024)
+    phase_time_linear = PhaseTimeLinear(total_duration=5.0, num_time_points=1024)
+    phase_time_sigmoid = PhaseTimeSigmoid(trajectory_duration=5.0, num_time_points=1024)
