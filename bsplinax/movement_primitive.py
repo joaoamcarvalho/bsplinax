@@ -36,7 +36,9 @@ class BsplineMovementPrimitive:
         if phase_time is not None:
             self.phase_time = phase_time
         else:
-            self.phase_time = phase_time_cls(**phase_time_kwargs, num_time_points=self.bspline_basis.num_phase_points)
+            self.phase_time = phase_time_cls(
+                *args, **kwargs, **phase_time_kwargs, num_time_points=self.bspline_basis.num_phase_points
+            )
 
     @property
     def degree(self) -> int:
@@ -54,7 +56,7 @@ class BsplineMovementPrimitive:
     def set_control_points(self, control_points: jnp.ndarray):
         self.control_points = control_points
 
-    def set_boundary_conditions_to_zero(self):
+    def set_boundary_derivatives_to_zero(self):
         # Repeat control points to set the initial and final velocities and accelerations to zero (default)
         assert self.control_points is not None
         # Set velocities to zero
@@ -73,6 +75,10 @@ class BsplineMovementPrimitive:
         d2q_dt2_initial: jnp.ndarray = None,
         d2q_dt2_final: jnp.ndarray = None,
     ):
+        """
+        Sets boundary conditions for the B-spline movement primitive.
+        Defaults derivatives to zero if not specified.
+        """
         assert self.control_points is not None
 
         # Set initial and final positions
@@ -82,42 +88,46 @@ class BsplineMovementPrimitive:
             self.control_points = self.control_points.at[-1].set(q_final)
 
         # Set initial and final velocities
-        if dq_dt_initial is not None:
-            dp_ds_initial = dq_dt_initial / self.phase_time.r[0]
-            self.control_points = self.control_points.at[1].set(
-                self.control_points[0] - dp_ds_initial / self.bspline_basis.dB_ds[0, 0]
-            )
-        if dq_dt_final is not None:
-            dp_ds_final = dq_dt_final / self.phase_time.r[-1]
-            self.control_points = self.control_points.at[-2].set(
-                self.control_points[-1] - dp_ds_final / self.bspline_basis.dB_ds[-1, -1]
-            )
+        if dq_dt_initial is None:
+            dq_dt_initial = jnp.zeros(self.num_dof)
+        dp_ds_initial = dq_dt_initial / self.phase_time.r[0]
+        self.control_points = self.control_points.at[1].set(
+            self.control_points[0] - dp_ds_initial / self.bspline_basis.dB_ds[0, 0]
+        )
+        if dq_dt_final is None:
+            dq_dt_final = jnp.zeros(self.num_dof)
+        dp_ds_final = dq_dt_final / self.phase_time.r[-1]
+        self.control_points = self.control_points.at[-2].set(
+            self.control_points[-1] - dp_ds_final / self.bspline_basis.dB_ds[-1, -1]
+        )
 
         # Set initial and final accelerations
-        if d2q_dt2_initial is not None:
-            d2p_ds2_initial = (d2q_dt2_initial - dp_ds_initial * self.phase_time.dr_ds[0] * self.phase_time.r[0]) / (
-                self.phase_time.r[0] ** 2
+        if d2q_dt2_initial is None:
+            d2q_dt2_initial = jnp.zeros(self.num_dof)
+        d2p_ds2_initial = (d2q_dt2_initial - dp_ds_initial * self.phase_time.dr_ds[0] * self.phase_time.r[0]) / (
+            self.phase_time.r[0] ** 2
+        )
+        self.control_points = self.control_points.at[2].set(
+            (
+                d2p_ds2_initial
+                - self.bspline_basis.d2B_ds2[0, 0] * self.control_points[0]
+                - self.bspline_basis.d2B_ds2[0, 1] * self.control_points[1]
             )
-            self.control_points = self.control_points.at[2].set(
-                (
-                    d2p_ds2_initial
-                    - self.bspline_basis.d2B_ds2[0, 0] * self.control_points[0]
-                    - self.bspline_basis.d2B_ds2[0, 1] * self.control_points[1]
-                )
-                / self.bspline_basis.d2B_ds2[0, 2]
+            / self.bspline_basis.d2B_ds2[0, 2]
+        )
+        if d2q_dt2_final is None:
+            d2q_dt2_final = jnp.zeros(self.num_dof)
+        d2p_ds2_final = (d2q_dt2_final - dp_ds_final * self.phase_time.dr_ds[-1] * self.phase_time.r[-1]) / (
+            self.phase_time.r[-1] ** 2
+        )
+        self.control_points = self.control_points.at[-3].set(
+            (
+                d2p_ds2_final
+                - self.bspline_basis.d2B_ds2[-1, -1] * self.control_points[-1]
+                - self.bspline_basis.d2B_ds2[-1, -2] * self.control_points[-2]
             )
-        if d2q_dt2_final is not None:
-            d2p_ds2_final = (d2q_dt2_final - dp_ds_final * self.phase_time.dr_ds[-1] * self.phase_time.r[-1]) / (
-                self.phase_time.r[-1] ** 2
-            )
-            self.control_points = self.control_points.at[-3].set(
-                (
-                    d2p_ds2_final
-                    - self.bspline_basis.d2B_ds2[-1, -1] * self.control_points[-1]
-                    - self.bspline_basis.d2B_ds2[-1, -2] * self.control_points[-2]
-                )
-                / self.bspline_basis.d2B_ds2[-1, -3]
-            )
+            / self.bspline_basis.d2B_ds2[-1, -3]
+        )
 
     def get_trajectory(self, control_points: jnp.ndarray = None, in_phase: bool = False) -> Trajectory:
         if control_points is None:
@@ -153,6 +163,6 @@ if __name__ == "__main__":
     # add some noise
     control_points = control_points.at[1:-1].add(0.025 * jax.random.normal(key, shape=control_points[1:-1].shape))
     bmp.set_control_points(control_points)
-    bmp.set_boundary_conditions_to_zero()
+    bmp.set_boundary_derivatives_to_zero()
     bmp.set_boundary_conditions(q_initial=control_points[0], q_final=control_points[-1])
     trajectory = bmp.get_trajectory()

@@ -1,10 +1,10 @@
-import jax
-from bsplinax.bspline import BsplineBasisClamped, bspline_basis_at_s
-import jax.numpy as jnp
-import matplotlib.pyplot as plt
-
-
 if __name__ == "__main__":
+    import jax
+    import jax.numpy as jnp
+    import matplotlib.pyplot as plt
+
+    from bsplinax.bspline import BsplineBasisClamped, bspline_basis_at_s
+
     bspline = BsplineBasisClamped(degree=4, num_control_points=12, num_phase_points=248)
     control_points = jnp.repeat(
         jnp.linspace(0, 1, bspline.num_control_points - 2 * (bspline.degree - 1))[:, None], 2, axis=-1

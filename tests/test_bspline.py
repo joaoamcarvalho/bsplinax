@@ -48,7 +48,7 @@ def test_bspline_movement_primitive():
     # add some noise
     control_points = control_points.at[1:-1].add(0.025 * jax.random.normal(key, shape=control_points[1:-1].shape))
     bmp.set_control_points(control_points)
-    bmp.set_boundary_conditions_to_zero()
+    bmp.set_boundary_derivatives_to_zero()
     bmp.set_boundary_conditions(q_initial=control_points[0], q_final=control_points[-1])
     trajectory = bmp.get_trajectory()
     assert jnp.allclose(trajectory.q[0], control_points[0])
