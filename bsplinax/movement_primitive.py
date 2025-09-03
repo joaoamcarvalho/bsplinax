@@ -10,17 +10,26 @@ from bsplinax.phase_time import PhaseTime, PhaseTimeLinear
 
 @struct.dataclass
 class Trajectory:
-    q: jnp.ndarray  # shape: (num_time_points, d)
-    dq: jnp.ndarray  # shape: (num_time_points, d)
-    ddq: jnp.ndarray  # shape: (num_time_points, d)
-    dddq: jnp.ndarray  # shape: (num_time_points, d)
+    # q is mandatory; derivatives can be None
+    q: jnp.ndarray | None = None
+    dq: jnp.ndarray | None = None
+    ddq: jnp.ndarray | None = None
+    dddq: jnp.ndarray | None = None
 
-    def __getitem__(self, idx: int) -> "Trajectory":
-        """Index into the trajectory along time dimension."""
-        return Trajectory(q=self.q[idx], dq=self.dq[idx], ddq=self.ddq[idx], dddq=self.dddq[idx])
+    def __getitem__(self, idx) -> "Trajectory":
+        def maybe_index(x):
+            return None if x is None else x[idx]
+
+        return Trajectory(
+            q=maybe_index(self.q),
+            dq=maybe_index(self.dq),
+            ddq=maybe_index(self.ddq),
+            dddq=maybe_index(self.dddq),
+        )
 
 
-class BsplineMovementPrimitive:
+class BsplineMP:
+    """B-spline movement primitive."""
 
     def __init__(
         self,
@@ -157,7 +166,7 @@ class BsplineMovementPrimitive:
 
 
 if __name__ == "__main__":
-    bmp = BsplineMovementPrimitive(degree=4, num_control_points=12, num_phase_points=512, total_duration=7.0)
+    bmp = BsplineMP(degree=4, num_control_points=12, num_phase_points=512, total_duration=7.0)
     control_points = jnp.repeat(jnp.linspace(0, 1, bmp.num_control_points)[:, None], 2, axis=-1)
     key = jax.random.PRNGKey(0)
     # add some noise

@@ -2,11 +2,11 @@ import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 
-from bsplinax.movement_primitive import BsplineMovementPrimitive
+from bsplinax.movement_primitive import BsplineMP
 from bsplinax.phase_time import PhaseTimeLinear, PhaseTimeParabola
 
 if __name__ == "__main__":
-    bmp = BsplineMovementPrimitive(
+    bmp = BsplineMP(
         degree=4, num_control_points=12, num_phase_points=512, total_duration=3.0, phase_time_cls=PhaseTimeLinear
     )
     control_points = jnp.repeat(jnp.linspace(0, 1, bmp.num_control_points)[:, None], 2, axis=-1)

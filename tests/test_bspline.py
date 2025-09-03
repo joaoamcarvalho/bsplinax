@@ -5,7 +5,7 @@ import jax.numpy as jnp
 import pytest
 
 from bsplinax.bspline import bspline_basis_at_s
-from bsplinax.movement_primitive import BsplineMovementPrimitive
+from bsplinax.movement_primitive import BsplineMP
 from bsplinax.phase_time import PhaseTime, PhaseTimeLinear, PhaseTimeParabola
 
 
@@ -42,7 +42,7 @@ def test_phase_time(phase_time_cls: Type[PhaseTime]):
 
 
 def test_bspline_movement_primitive():
-    bmp = BsplineMovementPrimitive(degree=4, num_control_points=12, num_phase_points=512, total_duration=7.0)
+    bmp = BsplineMP(degree=4, num_control_points=12, num_phase_points=512, total_duration=7.0)
     control_points = jnp.repeat(jnp.linspace(0, 1, bmp.num_control_points)[:, None], 2, axis=-1)
     key = jax.random.PRNGKey(0)
     # add some noise
