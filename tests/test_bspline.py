@@ -6,7 +6,7 @@ import pytest
 
 from bsplinax.bspline import bspline_basis_at_s
 from bsplinax.movement_primitive import BsplineMovementPrimitive
-from bsplinax.phase_time import PhaseTime, PhaseTimeLinear, PhaseTimeSigmoid
+from bsplinax.phase_time import PhaseTime, PhaseTimeLinear, PhaseTimeParabola
 
 
 @pytest.mark.parametrize("is_clamped", [False, True])
@@ -34,7 +34,7 @@ def test_bspline_partition_of_unity_param(is_clamped: bool):
         assert jnp.isclose(partition_sum, 1.0, atol=1e-6), f"is_clamped={is_clamped}, s={s}, sum={partition_sum}"
 
 
-@pytest.mark.parametrize("phase_time_cls", [PhaseTimeLinear, PhaseTimeSigmoid])
+@pytest.mark.parametrize("phase_time_cls", [PhaseTimeLinear, PhaseTimeParabola])
 def test_phase_time(phase_time_cls: Type[PhaseTime]):
     phase_time = phase_time_cls(num_time_points=512, total_duration=7.0)
     assert jnp.isclose(phase_time.tt[0], 0.0)
