@@ -1,5 +1,3 @@
-from typing import Type
-
 import jax
 import jax.numpy as jnp
 import pytest
@@ -35,7 +33,7 @@ def test_bspline_partition_of_unity_param(is_clamped: bool):
 
 
 @pytest.mark.parametrize("phase_time_cls", [PhaseTimeLinear, PhaseTimeParabola])
-def test_phase_time(phase_time_cls: Type[PhaseTime]):
+def test_phase_time(phase_time_cls: type[PhaseTime]):
     phase_time = phase_time_cls(num_time_points=512, total_duration=7.0)
     assert jnp.isclose(phase_time.tt[0], 0.0)
     assert jnp.isclose(phase_time.tt[-1], 7.0)

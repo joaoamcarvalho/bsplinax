@@ -15,8 +15,7 @@ def _safe_div(num: jnp.ndarray, den: jnp.ndarray):
 
 @partial(jax.jit, static_argnames=("degree"))
 def bspline_basis_at_s(s: float, knots: jnp.ndarray, degree: int):
-    """
-    Compute the B-spline basis function values at a given phase s.
+    """Compute the B-spline basis function values at a given phase s.
 
     Args:
         s (float): The phase parameter.
@@ -26,8 +25,8 @@ def bspline_basis_at_s(s: float, knots: jnp.ndarray, degree: int):
 
     Returns:
         jnp.ndarray: The B-spline basis function values at s.
-    """
 
+    """
     num_knots = knots.shape[0]
     num_control_points = num_knots - degree - 1
     last_row_len = num_knots - 1
@@ -66,8 +65,7 @@ def bspline_basis_at_s(s: float, knots: jnp.ndarray, degree: int):
 
 
 class BsplineBasis(abc.ABC):
-    r"""
-    Abstract base class for B-spline basis function matrices (position, velocity, acceleration, jerk).
+    r"""Abstract base class for B-spline basis function matrices (position, velocity, acceleration, jerk).
     We use an uniformly spaced knot vector u \in [0, 1], adapted if a clamped B-spline is used.
     Given a vector of control points w \in R^{n_b}, the B-spline basis matrices allow for computing paths
     and derivatives for a point in phase space s \in [0, 1].
@@ -110,7 +108,9 @@ class BsplineBasis(abc.ABC):
         self.ss = jnp.linspace(0.0, 1.0, self.num_phase_points)
 
         # Store basis and derivatives matrices evaluated at all phase points
-        f_aux = lambda s: bspline_basis_at_s(s, self.knots, self.degree)
+        def f_aux(s: jnp.ndarray) -> jnp.ndarray:
+            return bspline_basis_at_s(s, self.knots, self.degree)
+
         self.B = jax.vmap(f_aux)(self.ss)
         self.dB_ds = jax.vmap(jax.jacrev(f_aux))(self.ss)
         self.d2B_ds2 = jax.vmap(jax.jacrev(jax.jacrev(f_aux)))(self.ss)

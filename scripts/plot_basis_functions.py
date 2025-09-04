@@ -10,7 +10,7 @@ if __name__ == "__main__":
             bspline = bspline_class(degree=degree, num_control_points=num_control_points, num_phase_points=248)
             ss = jnp.linspace(0.0, 1.0, bspline.num_phase_points)
             for j, (ax, B) in enumerate(
-                zip(axs.flatten(), [bspline.B, bspline.dB_ds, bspline.d2B_ds2, bspline.d3B_ds3])
+                zip(axs.flatten(), [bspline.B, bspline.dB_ds, bspline.d2B_ds2, bspline.d3B_ds3], strict=False)
             ):
                 # plot basis functions
                 for i in range(B.shape[-1]):

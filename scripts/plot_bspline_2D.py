@@ -3,7 +3,7 @@ import jax.numpy as jnp
 import matplotlib.pyplot as plt
 
 from bsplinax.movement_primitive import BsplineMP
-from bsplinax.phase_time import PhaseTimeLinear, PhaseTimeParabola
+from bsplinax.phase_time import PhaseTimeLinear
 
 if __name__ == "__main__":
     bmp = BsplineMP(

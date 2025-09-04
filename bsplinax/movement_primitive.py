@@ -1,5 +1,3 @@
-from typing import Type
-
 import jax
 import jax.numpy as jnp
 from flax import struct
@@ -35,7 +33,7 @@ class BsplineMP:
         self,
         control_points: jnp.ndarray = None,
         phase_time: PhaseTime = None,
-        phase_time_cls: Type[PhaseTime] = PhaseTimeLinear,
+        phase_time_cls: type[PhaseTime] = PhaseTimeLinear,
         phase_time_kwargs: dict = {},
         *args,
         **kwargs,
@@ -84,8 +82,7 @@ class BsplineMP:
         d2q_dt2_initial: jnp.ndarray = None,
         d2q_dt2_final: jnp.ndarray = None,
     ):
-        """
-        Sets boundary conditions for the B-spline movement primitive.
+        """Sets boundary conditions for the B-spline movement primitive.
         Defaults derivatives to zero if not specified.
         """
         assert self.control_points is not None

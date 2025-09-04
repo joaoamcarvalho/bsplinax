@@ -6,8 +6,7 @@ import jax.numpy as jnp
 
 @jax.jit
 def convert_r_to_t(r: jnp.ndarray) -> jnp.ndarray:
-    """
-    Trapezoidal integration of dt(s) = 1/r(s) * ds, with r(s)=ds/dt(s) and ds = 1/N.
+    """Trapezoidal integration of dt(s) = 1/r(s) * ds, with r(s)=ds/dt(s) and ds = 1/N.
     Produces t[0]=0 and cumulative times at each sample.
     """
     n = r.shape[0]
@@ -60,17 +59,16 @@ class PhaseTime(abc.ABC):
         raise NotImplementedError
 
     def phi_s(self, s: jnp.ndarray) -> jnp.ndarray:
-        r"""t = \phi(s)"""
+        r"""T = \phi(s)"""
         raise NotImplementedError
 
     def phi_inv_t(self, t: jnp.ndarray) -> jnp.ndarray:
-        r"""s = \phi^{-1}(t)"""
+        r"""S = \phi^{-1}(t)"""
         raise NotImplementedError
 
 
 class PhaseTimeLinear(PhaseTime):
-    r"""
-    Linear phase-time mapping.
+    r"""Linear phase-time mapping.
     Phase and time evolving linearly with t = phi(s) = s * T, with T being the total duration.
     """
 
@@ -85,8 +83,7 @@ class PhaseTimeLinear(PhaseTime):
 
 
 class PhaseTimeParabola(PhaseTime):
-    r"""
-    Parabola phase-time mapping.
+    r"""Parabola phase-time mapping.
     Prevents the velocity and acceleration changing abruptly at the start and end of the trajectory.
     """
 
