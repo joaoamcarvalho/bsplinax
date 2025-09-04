@@ -30,9 +30,9 @@ if __name__ == "__main__":
 
     # Interpolate to desired number of points
     num_phase_points = 512
-    ss_orig = jnp.linspace(0.0, 1.0, q_t_data_raw.shape[0])
-    ss_new = jnp.linspace(0.0, 1.0, num_phase_points)
-    vmap_jnp_interp = jax.vmap(lambda col: jnp.interp(ss_new, ss_orig, col))
+    ss_raw = jnp.linspace(0.0, 1.0, q_t_data_raw.shape[0])
+    ss_interp = jnp.linspace(0.0, 1.0, num_phase_points)
+    vmap_jnp_interp = jax.vmap(lambda col: jnp.interp(ss_interp, ss_raw, col))
     q_t_data = vmap_jnp_interp(q_t_data_raw.T).T
     dq_dt_data = vmap_jnp_interp(dq_dt_data_raw.T).T
     traj_data = Trajectory(q=q_t_data, dq=dq_dt_data)
