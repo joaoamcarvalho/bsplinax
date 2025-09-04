@@ -9,6 +9,7 @@ Bsplines in jax.
 conda env create -f environment.yaml
 conda activate bplinax
 pip install .
+pre-commit autoupdate
 pre-commit install
 ```
 
