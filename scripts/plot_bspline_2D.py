@@ -2,11 +2,11 @@ import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 
-from bsplinax.movement_primitive import BsplineMovementPrimitive
-from bsplinax.phase_time import PhaseTimeLinear, PhaseTimeSigmoid
+from bsplinax.movement_primitive import BsplineMP
+from bsplinax.phase_time import PhaseTimeLinear, PhaseTimeParabola
 
 if __name__ == "__main__":
-    bmp = BsplineMovementPrimitive(
+    bmp = BsplineMP(
         degree=4, num_control_points=12, num_phase_points=512, total_duration=3.0, phase_time_cls=PhaseTimeLinear
     )
     control_points = jnp.repeat(jnp.linspace(0, 1, bmp.num_control_points)[:, None], 2, axis=-1)
@@ -15,6 +15,8 @@ if __name__ == "__main__":
     control_points = control_points.at[1:-1].add(0.025 * jax.random.normal(key, shape=control_points[1:-1].shape))
     bmp.set_control_points(control_points)
     bmp.set_boundary_derivatives_to_zero()
+
+    # Set boundary conditions
     q_initial = control_points[0]
     q_final = control_points[-1]
     dq_dt_initial = jnp.array([0.1, 0.2])
@@ -29,6 +31,8 @@ if __name__ == "__main__":
         d2q_dt2_initial=d2q_dt2_initial,
         d2q_dt2_final=d2q_dt2_final,
     )
+
+    # Compute trajectories
     traj_t = bmp.get_trajectory()
     traj_s = bmp.get_trajectory(in_phase=True)
 
@@ -39,12 +43,34 @@ if __name__ == "__main__":
     for i in range(bmp.control_points.shape[0]):
         ax.text(bmp.control_points[i, 0], bmp.control_points[i, 1], str(i), fontsize=12, ha="right")
     ax.quiver(
+        q_initial[0],
+        q_initial[1],
+        dq_dt_initial[0],
+        dq_dt_initial[1],
+        color="red",
+        label="dq_dt initial desired",
+        angles="xy",
+        scale_units="xy",
+        scale=1,
+    )
+    ax.quiver(
         bmp.control_points[0, 0],
         bmp.control_points[0, 1],
         traj_t.dq[0, 0],
         traj_t.dq[0, 1],
         color="blue",
-        label="Initial velocity",
+        label="dq_dt initial",
+        angles="xy",
+        scale_units="xy",
+        scale=1,
+    )
+    ax.quiver(
+        q_final[0],
+        q_final[1],
+        dq_dt_final[0],
+        dq_dt_final[1],
+        color="red",
+        label="dq_dt final desired",
         angles="xy",
         scale_units="xy",
         scale=1,
@@ -55,7 +81,7 @@ if __name__ == "__main__":
         traj_t.dq[-1, 0],
         traj_t.dq[-1, 1],
         color="blue",
-        label="Final velocity",
+        label="dq_dt final",
         angles="xy",
         scale_units="xy",
         scale=1,

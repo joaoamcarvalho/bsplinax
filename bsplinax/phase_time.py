@@ -84,25 +84,25 @@ class PhaseTimeLinear(PhaseTime):
         return t / self.total_duration
 
 
-class PhaseTimeSigmoid(PhaseTime):
+class PhaseTimeParabola(PhaseTime):
     r"""
-    ``Sigmoid"" phase-time mapping.
-    Prevents the velocity and acceleration to abruptly change at the start and end of the trajectory.
+    Parabola phase-time mapping.
+    Prevents the velocity and acceleration changing abruptly at the start and end of the trajectory.
     """
 
-    def __init__(self, alpha: float = 2.1, **kwargs):
-        assert alpha > 2, "alpha must be greater than 2"
-        self.alpha = alpha
-        self.eps = 1.0
+    def __init__(self, c1: float = -5.0, c2: float = 1.0, **kwargs):
+        assert c1 < 0, "c1 must be less than 0"
+        assert 0 < c2 <= 1.0, "c2 must be between 0 and 1"
+        self.c1 = c1
+        self.c2 = c2
         super().__init__(**kwargs)
 
     def r_fn(self, s: jnp.ndarray) -> jnp.ndarray:
-        a = self.alpha
-        return (4**a) * (s ** (a - 1)) * ((1 - s) ** (a - 1)) + self.eps
+        return self.c1 * s * (s - 1) + 1 / (self.c2 * self.total_duration)
 
 
 if __name__ == "__main__":
     rs = jnp.ones(248) / 5.0
     t = convert_r_to_t(rs)
     phase_time_linear = PhaseTimeLinear(total_duration=5.0, num_time_points=1024)
-    phase_time_sigmoid = PhaseTimeSigmoid(trajectory_duration=5.0, num_time_points=1024)
+    phase_time_parabola = PhaseTimeParabola(trajectory_duration=5.0, num_time_points=1024)
