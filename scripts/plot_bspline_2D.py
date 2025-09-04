@@ -18,7 +18,7 @@ if __name__ == "__main__":
     q_initial = control_points[0]
     q_final = control_points[-1]
     dq_dt_initial = jnp.array([0.1, 0.2])
-    dq_dt_final = jnp.array([0.0, 0.1])
+    dq_dt_final = jnp.array([0.1, -0.1])
     d2q_dt2_initial = jnp.array([0.0, 0.0])
     d2q_dt2_final = jnp.array([0.0, 0.0])
     bmp.set_boundary_conditions(
@@ -63,6 +63,7 @@ if __name__ == "__main__":
     ax.legend()
     ax.set_xlabel("d_0")
     ax.set_ylabel("d_1")
+    fig.tight_layout()
 
     # Plot trajectories in phase space
     fig, axs = plt.subplots(bmp.control_points.shape[-1], 4, figsize=(8, 4))
