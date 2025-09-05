@@ -31,6 +31,13 @@ if __name__ == "__main__":
         d2q_dt2_initial=d2q_dt2_initial,
         d2q_dt2_final=d2q_dt2_final,
     )
+    
+    # Set a position constraint at time t=total_duration/2
+    t_des = bmp.phase_time.total_duration / 2
+    q_des = jnp.array([0.7, 0.6])
+    dq_dt_des = jnp.array([0.1, 0.4])
+    d2q_dt2_des = jnp.array([-1.0, -0.5])
+    bmp.set_constraint_at_time(t_des, q=q_des, dq_dt=dq_dt_des, d2q_dt2=d2q_dt2_des)
 
     # Compute trajectories
     traj_t = bmp.get_trajectory()
@@ -124,6 +131,10 @@ if __name__ == "__main__":
         axs[-1, i].set_xlabel("t")
     for i in range(bmp.num_dof):
         axs[i, 0].set_ylabel(f"d_{i}")
+    for i in range(traj_s.q.shape[-1]):
+        axs[i, 0].scatter(t_des, q_des[i], color="red", marker="x")
+        axs[i, 1].scatter(t_des, dq_dt_des[i], color="red", marker="x")
+        axs[i, 2].scatter(t_des, d2q_dt2_des[i], color="red", marker="x")
     fig.tight_layout()
 
     plt.show()

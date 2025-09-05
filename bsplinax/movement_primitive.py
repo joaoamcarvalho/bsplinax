@@ -135,6 +135,65 @@ class BsplineMP:
             / self.bspline_basis.d2B_ds2[-1, -3]
         )
 
+    def set_constraint_at_time(
+        self,
+        t: float,
+        q: jnp.ndarray,
+        dq_dt: jnp.ndarray = None,
+        d2q_dt2: jnp.ndarray = None,
+        control_points: jnp.ndarray = None
+    ) -> jnp.ndarray:
+        """Find the closest (in L2-norm) control points such that the B-spline
+        trajectory satisfies position/velocity/acceleration constraints at time t.
+        
+        min_w ||w - w0||^2
+        s.t. A w = c
+        w0: current control points
+        A: basis functions evaluated at phase s(t)
+        c: constraint values (position/velocity/acceleration)
+        """
+        if control_points is None:
+            control_points = self.control_points
+        assert control_points is not None
+
+        # Index of closest time
+        assert 0.0 <= t <= self.phase_time.total_duration, f"t={t} outside [0, {self.phase_time.total_duration}]"
+        idx = jnp.argmin(jnp.abs(self.phase_time.tt - t))
+
+        rows = []
+        rhs = []
+        # Position constraint
+        if q is not None:
+            rows.append(self.bspline_basis.B[idx])
+            rhs.append(q)
+
+        # Velocity constraint
+        if dq_dt is not None:
+            rows.append(self.bspline_basis.dB_ds[idx])
+            dq_ds = dq_dt / self.phase_time.r[idx]
+            rhs.append(dq_ds)
+
+        # Acceleration constraint
+        if d2q_dt2 is not None:
+            rows.append(self.bspline_basis.d2B_ds2[idx])
+            dq_ds = dq_dt / self.phase_time.r[idx]
+            d2q_ds2 = (d2q_dt2 - dq_ds * self.phase_time.dr_ds[idx] * self.phase_time.r[idx]) / (self.phase_time.r[idx] ** 2)
+            rhs.append(d2q_ds2)
+
+        # Basis matrix A and constraints vector c
+        A = jnp.stack(rows, axis=0)
+        c = jnp.stack(rhs, axis=0)
+
+        # Compute correction
+        Aw0 = A @ control_points
+        delta = c - Aw0
+        # Minimal-norm solution of A * correction = delta
+        correction = jnp.linalg.lstsq(A, delta, rcond=None)[0]
+        
+        # Update control points
+        control_points_new = control_points + correction
+        self.control_points = self.control_points.at[:].set(control_points_new)
+
     def get_trajectory(self, control_points: jnp.ndarray = None, in_phase: bool = False) -> Trajectory:
         if control_points is None:
             control_points = self.control_points

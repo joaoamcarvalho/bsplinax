@@ -58,6 +58,50 @@ if __name__ == "__main__":
     ax.scatter(traj_data.q[:, 0], traj_data.q[:, 1], label="Trajectory", s=1)
     ax.scatter(bmp.control_points[:, 0], bmp.control_points[:, 1], color="green", label="Control Points")
     ax.plot(traj_pred.q[:, 0], traj_pred.q[:, 1], color="orange", label="Fitted B-spline")
+    ax.quiver(
+        q_initial[0],
+        q_initial[1],
+        dq_dt_initial[0],
+        dq_dt_initial[1],
+        color="red",
+        label="dq_dt initial desired",
+        angles="xy",
+        scale_units="xy",
+        scale=5,
+    )
+    ax.quiver(
+        traj_pred.q[0, 0],
+        traj_pred.q[0, 1],
+        traj_pred.dq[0, 0],
+        traj_pred.dq[0, 1],
+        color="blue",
+        label="dq_dt initial",
+        angles="xy",
+        scale_units="xy",
+        scale=5,
+    )
+    ax.quiver(
+        q_final[0],
+        q_final[1],
+        dq_dt_final[0],
+        dq_dt_final[1],
+        color="red",
+        label="dq_dt final desired",
+        angles="xy",
+        scale_units="xy",
+        scale=5,
+    )
+    ax.quiver(
+        traj_pred.q[-1, 0],
+        traj_pred.q[-1, 1],
+        traj_pred.dq[-1, 0],
+        traj_pred.dq[-1, 1],
+        color="blue",
+        label="dq_dt final",
+        angles="xy",
+        scale_units="xy",
+        scale=5,
+    )
     ax.set_xlabel("X")
     ax.set_ylabel("Y")
     ax.set_title("2D Trajectory")
