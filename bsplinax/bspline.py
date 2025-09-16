@@ -119,35 +119,36 @@ class BsplineBasis(abc.ABC):
         # There is a discontinuity at the last knot point (s=1), so derivatives from
         # automatic differentiation are not well defined. We set them manually.
         # https://github.com/pkicki/cnp-b/blob/dd96d2c2e036613f52d170e6a876e9771b593bff/utils/bspline.py
+        # TODO - review this part of the code
         if is_clamped:
-            # B
+            M = self.num_knots_intervals - 2 * self.degree
+
+            # B (last row)
             self.B = self.B.at[-1, -1].set(1.0)
-            # dB_ds
-            self.dB_ds = self.dB_ds.at[-1, -1].set((self.num_knots_intervals - 2 * self.degree) * self.degree)
-            self.dB_ds = self.dB_ds.at[-1, -2].set(-1.0 * (self.num_knots_intervals - 2 * self.degree) * self.degree)
-            # d2B_ds2
-            self.d2B_ds2 = self.d2B_ds2.at[-1, -1].set(
-                2 * self.degree * (self.num_knots_intervals - 2 * self.degree) ** 2 * (self.degree - 1) / 2
-            )
-            self.d2B_ds2 = self.d2B_ds2.at[-1, -2].set(
-                -3 * self.degree * (self.num_knots_intervals - 2 * self.degree) ** 2 * (self.degree - 1) / 2
-            )
-            self.d2B_ds2 = self.d2B_ds2.at[-1, -3].set(
-                self.degree * (self.num_knots_intervals - 2 * self.degree) ** 2 * (self.degree - 1) / 2
-            )
-            # d3B_ds3
-            self.d3B_ds3 = self.d3B_ds3.at[-1, -1].set(
-                6 * self.degree * (self.num_knots_intervals - 2 * self.degree) ** 3 * (self.degree - 2)
-            )
-            self.d3B_ds3 = self.d3B_ds3.at[-1, -2].set(
-                -10.5 * self.degree * (self.num_knots_intervals - 2 * self.degree) ** 3 * (self.degree - 2)
-            )
-            self.d3B_ds3 = self.d3B_ds3.at[-1, -3].set(
-                5.5 * self.degree * (self.num_knots_intervals - 2 * self.degree) ** 3 * (self.degree - 2)
-            )
-            self.d3B_ds3 = self.d3B_ds3.at[-1, -4].set(
-                -1.0 * self.degree * (self.num_knots_intervals - 2 * self.degree) ** 3 * (self.degree - 2)
-            )
+
+            # dB_ds (last 2 cols): [ -d, +d ] * M
+            if self.degree >= 1:
+                # TODO - check coefficients...
+                coeff1 = M * self.degree
+                self.dB_ds = self.dB_ds.at[-1, -2].set(-coeff1)
+                self.dB_ds = self.dB_ds.at[-1, -1].set(+coeff1)
+
+            # d2B_ds2 (last 3 cols): [ +1, -2, +1 ] * d(d-1) * M^2
+            if self.degree >= 2:
+                # TODO - check coefficients...
+                coeff2 = (M**2) * self.degree * (self.degree - 1)
+                self.d2B_ds2 = self.d2B_ds2.at[-1, -3].set(1 / 2 * coeff2)
+                self.d2B_ds2 = self.d2B_ds2.at[-1, -2].set(-3 / 2 * coeff2)
+                self.d2B_ds2 = self.d2B_ds2.at[-1, -1].set(+coeff2)
+
+            # d3B_ds3 (last 4 cols): [ -1, +3, -3, +1 ] * d(d-1)(d-2) * M^3
+            if self.degree >= 3:
+                # TODO - is missing (self.degree - 1)? Check coefficients...
+                coeff3 = (M**3) * self.degree * (self.degree - 2)
+                self.d3B_ds3 = self.d3B_ds3.at[-1, -1].set(6 * coeff3)
+                self.d3B_ds3 = self.d3B_ds3.at[-1, -2].set(-10.5 * coeff3)
+                self.d3B_ds3 = self.d3B_ds3.at[-1, -3].set(5.5 * coeff3)
+                self.d3B_ds3 = self.d3B_ds3.at[-1, -4].set(-1.0 * coeff3)
 
 
 class BsplineBasisClamped(BsplineBasis):
