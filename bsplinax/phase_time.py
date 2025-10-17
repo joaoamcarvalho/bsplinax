@@ -59,7 +59,7 @@ class PhaseTime(abc.ABC):
         raise NotImplementedError
 
     def phi_s(self, s: jnp.ndarray) -> jnp.ndarray:
-        r"""T = \phi(s)"""
+        r""" t = \phi(s)"""
         raise NotImplementedError
 
     def phi_inv_t(self, t: jnp.ndarray) -> jnp.ndarray:
