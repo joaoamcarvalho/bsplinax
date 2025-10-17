@@ -8,7 +8,6 @@ from bsplinax.phase_time import PhaseTime, PhaseTimeLinear
 
 @struct.dataclass
 class Trajectory:
-    # q is mandatory; derivatives can be None
     q: jnp.ndarray | None = None
     dq: jnp.ndarray | None = None
     ddq: jnp.ndarray | None = None
