@@ -1,9 +1,8 @@
 name: bsplinax
 channels:
   - defaults
+  - conda-forge
 dependencies:
   - pip
-  - pip:
-      - jax==0.7.1
-      - jaxlib==0.7.1
-      - matplotlib==3.10.5
+  - uv
+  - pre-commit
