@@ -7,11 +7,14 @@ license = {text = "MIT"}
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
+    "flax>=0.12.0",
     "h5py>=3.15.1",
     "jax>=0.8.0",
     "jaxlib>=0.8.0",
+    "jaxlie>=1.5.0",
     "matplotlib>=3.10.7",
     "numpy>=2.3.4",
+    "pytest>=8.4.2",
     "scipy>=1.16.2",
     "seaborn>=0.13.2",
 ]
