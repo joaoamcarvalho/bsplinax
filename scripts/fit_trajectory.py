@@ -3,7 +3,7 @@ import jax.numpy as jnp
 import scipy
 from matplotlib import pyplot as plt
 
-from bsplinax.movement_primitive import BsplineMP, Trajectory
+from bsplinax.movement_primitive import BsplineMPRn, TrajectoryRn
 
 if __name__ == "__main__":
     """
@@ -35,10 +35,10 @@ if __name__ == "__main__":
     vmap_jnp_interp = jax.vmap(lambda col: jnp.interp(ss_interp, ss_raw, col))
     q_t_data = vmap_jnp_interp(q_t_data_raw.T).T
     dq_dt_data = vmap_jnp_interp(dq_dt_data_raw.T).T
-    traj_data = Trajectory(q=q_t_data, dq=dq_dt_data)
+    traj_data = TrajectoryRn(q=q_t_data, dq=dq_dt_data)
 
     # Fit control points to data (position and velocity) in phase space
-    bmp = BsplineMP(degree=3, num_control_points=16, num_phase_points=num_phase_points, total_duration=total_duration)
+    bmp = BsplineMPRn(degree=3, num_control_points=16, num_phase_points=num_phase_points, total_duration=total_duration)
     B = jnp.concatenate([bmp.bspline_basis.B, bmp.bspline_basis.dB_ds], axis=0)
     p_dp = jnp.concatenate([traj_data.q, traj_data.dq / bmp.phase_time.r[:, None]], axis=0)
     control_points = jnp.linalg.lstsq(B, p_dp, rcond=None)[0]

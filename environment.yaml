@@ -3,6 +3,9 @@ channels:
   - defaults
   - conda-forge
 dependencies:
+  - python=3.13
+  - cuda-version=12.1
+  - cudnn=8.9
   - pip
   - uv
   - pre-commit

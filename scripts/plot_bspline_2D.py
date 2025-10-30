@@ -2,11 +2,11 @@ import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 
-from bsplinax.movement_primitive import BsplineMP
+from bsplinax.movement_primitive import BsplineMPRn
 from bsplinax.phase_time import PhaseTimeLinear
 
 if __name__ == "__main__":
-    bmp = BsplineMP(
+    bmp = BsplineMPRn(
         degree=4, num_control_points=12, num_phase_points=512, total_duration=3.0, phase_time_cls=PhaseTimeLinear
     )
     control_points = jnp.repeat(jnp.linspace(0, 1, bmp.num_control_points)[:, None], 2, axis=-1)
@@ -31,7 +31,7 @@ if __name__ == "__main__":
         d2q_dt2_initial=d2q_dt2_initial,
         d2q_dt2_final=d2q_dt2_final,
     )
-    
+
     # Set a position constraint at time t=total_duration/2
     t_des = bmp.phase_time.total_duration / 2
     q_des = jnp.array([0.7, 0.6])
