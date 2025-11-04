@@ -121,7 +121,7 @@ def plot_rotation_spline_on_sphere(rot_mats: jnp.ndarray, control_rot_mats: jnp.
     y = np.outer(np.sin(u), np.sin(v))
     z = np.outer(np.ones_like(u), np.cos(v))
     ax.plot_surface(x, y, z, color="lightgray", alpha=0.15, linewidth=0)
-    ez = np.array([0.0, 0.0, 1.0])
+    ez = np.array([1.0, 0.0, 0.0])
     dirs = np.einsum("nij,j->ni", rot_mats, ez)
     ax.plot(dirs[:, 0], dirs[:, 1], dirs[:, 2], color="navy", label="Spline z-axis")
     ctrl_dirs = np.einsum("...ij,j->...i", control_rot_mats, ez)
