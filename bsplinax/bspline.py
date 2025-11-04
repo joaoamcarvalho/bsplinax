@@ -84,6 +84,11 @@ class BsplineBasis(abc.ABC):
         num_phase_points: int = 1024,
         **kwargs,
     ):
+        if is_clamped:
+            assert num_control_points > 2 * (degree + 1), (
+                f"For clamped B-splines, num_control_points > 2*(degree+1) to allow setting boundary conditions. But got num_control_points={num_control_points}, degree={degree}."
+            )
+
         self.degree = degree
         self.num_control_points = num_control_points
         self.is_clamped = is_clamped
@@ -158,4 +163,4 @@ class BsplineBasisClamped(BsplineBasis):
 
 if __name__ == "__main__":
     bspline = BsplineBasis(degree=5, num_control_points=12, num_phase_points=1024)
-    bspline = BsplineBasisClamped(degree=3, num_control_points=8, num_phase_points=248)
+    bspline = BsplineBasisClamped(degree=3, num_control_points=9, num_phase_points=248)

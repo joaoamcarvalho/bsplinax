@@ -23,8 +23,10 @@ def plot_tf_frame(rot: jnp.ndarray, trans: jnp.ndarray, ax, alpha: float = 1.0, 
 
     if colors == 0:
         c = ["red", "green", "blue"]
-    else:
+    elif colors == 1:
         c = ["pink", "olive", "cyan"]
+    else:
+        c = ["orange", "purple", "brown"]
 
     for i in range(3):
         # Axis direction (column of R)
@@ -122,7 +124,7 @@ def plot_rotation_spline_on_sphere(rot_mats: jnp.ndarray, control_rot_mats: jnp.
     z = np.outer(np.ones_like(u), np.cos(v))
     ax.plot_surface(x, y, z, color="lightgray", alpha=0.15, linewidth=0)
     ez = np.array([1.0, 0.0, 0.0])
-    dirs = np.einsum("nij,j->ni", rot_mats, ez)
+    dirs = np.einsum("...ij,j->...i", rot_mats, ez)
     ax.plot(dirs[:, 0], dirs[:, 1], dirs[:, 2], color="navy", label="Spline z-axis")
     ctrl_dirs = np.einsum("...ij,j->...i", control_rot_mats, ez)
     ax.scatter(ctrl_dirs[:, 0], ctrl_dirs[:, 1], ctrl_dirs[:, 2], color="crimson", marker="x", label="Control z-axis")
@@ -139,7 +141,7 @@ def plot_rotation_spline_on_sphere(rot_mats: jnp.ndarray, control_rot_mats: jnp.
 
 if __name__ == "__main__":
     bmp = BsplineMPSO3R3(
-        degree=3, num_control_points=6, num_phase_points=512, total_duration=3.0, phase_time_cls=PhaseTimeLinear
+        degree=5, num_control_points=14, num_phase_points=512, total_duration=3.0, phase_time_cls=PhaseTimeLinear
     )
 
     control_points_trans = jnp.repeat(jnp.linspace(0, 1, bmp.num_control_points)[:, None], 3, axis=-1)
@@ -147,7 +149,6 @@ if __name__ == "__main__":
     rot_init = jl.SO3.identity()
     rot_target_v = jnp.array([0.0, 0.0, jnp.pi])
     rot_target = jl.SO3.exp(rot_target_v)
-    # control_point_rot = make_noisy_pointing_rotations(key, n=bmp.num_control_points)
     control_point_rot = make_noisy_pointing_rotations(
         key, rot_init=rot_init, rot_target=rot_target, n=bmp.num_control_points, noise_std_rad=0.2
     )
@@ -156,22 +157,22 @@ if __name__ == "__main__":
     )
     control_points = jl.SE3.from_rotation_and_translation(rotation=control_point_rot, translation=control_points_trans)
     bmp.set_control_points(control_points)
-    # bmp.set_boundary_derivatives_to_zero()
+    bmp.set_boundary_derivatives_to_zero()
 
-    # dH_dt_initial = jnp.array([0.0, 0.0, 0.0, 0.1, 0.2, 0.0])  # angular, linear velocities
-    # dH_dt_final = jnp.array([0.0, 0.0, 0.0, 0.1, -0.1, 0.0])
-    # dH_dt_initial = jnp.zeros(6)
-    # dH_dt_final = jnp.zeros(6)
-    # d2H_dt2_initial = jnp.zeros(6)
-    # d2H_dt2_final = jnp.zeros(6)
-    # bmp.set_boundary_conditions(
-    #     H_initial=jax.tree_util.tree_map(lambda x: x[0], control_points),
-    #     H_final=jax.tree_util.tree_map(lambda x: x[-1], control_points),
-    #     dH_dt_initial=dH_dt_initial,
-    #     dH_dt_final=dH_dt_final,
-    #     d2H_dt2_initial=d2H_dt2_initial,
-    #     d2H_dt2_final=d2H_dt2_final,
-    # )
+    dH_dt_initial = jnp.array([0.0, 0.0, 0.0, 0.1, 0.2, 0.0])  # angular, linear velocities
+    dH_dt_final = jnp.array([0.0, 0.0, 0.0, 0.1, -0.1, 0.0])
+    dH_dt_initial = jnp.zeros(6)
+    dH_dt_final = jnp.zeros(6)
+    d2H_dt2_initial = jnp.zeros(6)
+    d2H_dt2_final = jnp.zeros(6)
+    bmp.set_boundary_conditions(
+        H_initial=jax.tree_util.tree_map(lambda x: x[0], control_points),
+        H_final=jax.tree_util.tree_map(lambda x: x[-1], control_points),
+        dH_dt_initial=dH_dt_initial,
+        dH_dt_final=dH_dt_final,
+        d2H_dt2_initial=d2H_dt2_initial,
+        d2H_dt2_final=d2H_dt2_final,
+    )
 
     t_des = bmp.phase_time.total_duration / 2
     H_des = jl.SE3.from_rotation_and_translation(
@@ -191,61 +192,62 @@ if __name__ == "__main__":
     ax = fig.add_subplot(111, projection="3d")
     control_point_rot_mats = control_point_rot.as_matrix()
     plot_SE3_path(ax, SE3_traj, control_point_rot_mats, control_points_trans)
+    plot_tf_frame(H_des.rotation().as_matrix(), H_des.translation(), ax=ax, alpha=1.0, colors=2)
 
     arrow_len = 1.0
     head_ratio = 0.2
-    # ax.quiver(
-    #     H_trans_initial[0],
-    #     H_trans_initial[1],
-    #     H_trans_initial[2],
-    #     dH_dt_initial[3],
-    #     dH_dt_initial[4],
-    #     dH_dt_initial[5],
-    #     color="red",
-    #     label="Desired initial velocity",
-    #     length=arrow_len,
-    #     normalize=False,
-    #     arrow_length_ratio=head_ratio,
-    # )
-    # ax.quiver(
-    #     control_points_trans[0, 0],
-    #     control_points_trans[0, 1],
-    #     control_points_trans[0, 2],
-    #     dH_dt_linear_vel[0, 0],
-    #     dH_dt_linear_vel[0, 1],
-    #     dH_dt_linear_vel[0, 2],
-    #     color="blue",
-    #     label="Spline initial velocity",
-    #     length=arrow_len,
-    #     normalize=False,
-    #     arrow_length_ratio=head_ratio,
-    # )
-    # ax.quiver(
-    #     H_trans_final[0],
-    #     H_trans_final[1],
-    #     H_trans_final[2],
-    #     dH_dt_final[3],
-    #     dH_dt_final[4],
-    #     dH_dt_final[5],
-    #     color="darkred",
-    #     label="Desired final velocity",
-    #     length=arrow_len,
-    #     normalize=False,
-    #     arrow_length_ratio=head_ratio,
-    # )
-    # ax.quiver(
-    #     control_points_trans[-1, 0],
-    #     control_points_trans[-1, 1],
-    #     control_points_trans[-1, 2],
-    #     dH_dt_linear_vel[-1, 0],
-    #     dH_dt_linear_vel[-1, 1],
-    #     dH_dt_linear_vel[-1, 2],
-    #     color="navy",
-    #     label="Spline final velocity",
-    #     length=arrow_len,
-    #     normalize=False,
-    #     arrow_length_ratio=head_ratio,
-    # )
+    ax.quiver(
+        H_trans_initial[0],
+        H_trans_initial[1],
+        H_trans_initial[2],
+        dH_dt_initial[3],
+        dH_dt_initial[4],
+        dH_dt_initial[5],
+        color="red",
+        label="Desired initial velocity",
+        length=arrow_len,
+        normalize=False,
+        arrow_length_ratio=head_ratio,
+    )
+    ax.quiver(
+        control_points_trans[0, 0],
+        control_points_trans[0, 1],
+        control_points_trans[0, 2],
+        dH_dt_linear_vel[0, 0],
+        dH_dt_linear_vel[0, 1],
+        dH_dt_linear_vel[0, 2],
+        color="blue",
+        label="Spline initial velocity",
+        length=arrow_len,
+        normalize=False,
+        arrow_length_ratio=head_ratio,
+    )
+    ax.quiver(
+        H_trans_final[0],
+        H_trans_final[1],
+        H_trans_final[2],
+        dH_dt_final[3],
+        dH_dt_final[4],
+        dH_dt_final[5],
+        color="darkred",
+        label="Desired final velocity",
+        length=arrow_len,
+        normalize=False,
+        arrow_length_ratio=head_ratio,
+    )
+    ax.quiver(
+        control_points_trans[-1, 0],
+        control_points_trans[-1, 1],
+        control_points_trans[-1, 2],
+        dH_dt_linear_vel[-1, 0],
+        dH_dt_linear_vel[-1, 1],
+        dH_dt_linear_vel[-1, 2],
+        color="navy",
+        label="Spline final velocity",
+        length=arrow_len,
+        normalize=False,
+        arrow_length_ratio=head_ratio,
+    )
     ax.legend()
     ax.set_xlabel("x")
     ax.set_ylabel("y")
@@ -291,8 +293,8 @@ if __name__ == "__main__":
         axs[i, 2].plot(tt, d2H_dt2_trans[:, i], label=f"d2H_trans_{i}/dt2(t)")
         axs[i, 3].plot(tt, d3H_dt3_trans[:, i], label=f"d3H_trans_{i}/dt3(t)")
         axs[i, 0].scatter([tt[0], tt[-1]], [H_trans_initial[i], H_trans_final[i]], color="red", marker="o")
-        # axs[i, 1].scatter([tt[0], tt[-1]], [dH_dt_initial[3 + i], dH_dt_final[3 + i]], color="red", marker="o")
-        # axs[i, 2].scatter([tt[0], tt[-1]], [d2H_dt2_initial[3 + i], d2H_dt2_final[3 + i]], color="red", marker="o")
+        axs[i, 1].scatter([tt[0], tt[-1]], [dH_dt_initial[3 + i], dH_dt_final[3 + i]], color="red", marker="o")
+        axs[i, 2].scatter([tt[0], tt[-1]], [d2H_dt2_initial[3 + i], d2H_dt2_final[3 + i]], color="red", marker="o")
         axs[i, 0].scatter(t_des, H_des.translation()[i], color="red", marker="x")
         axs[i, 1].scatter(t_des, dH_dt_des[3 + i], color="red", marker="x")
         axs[i, 2].scatter(t_des, d2H_dt2_des[3 + i], color="red", marker="x")
@@ -343,8 +345,8 @@ if __name__ == "__main__":
             axs[i, 1].plot(tt, dH_dt_rot[:, i], label=f"dH_rot_{i}/dt(t)")
             axs[i, 2].plot(tt, d2H_dt2_rot[:, i], label=f"d2H_rot_{i}/dt2(t)")
             axs[i, 3].plot(tt, d3H_dt3_rot[:, i], label=f"d3H_rot_{i}/dt3(t)")
-            # axs[i, 1].scatter([tt[0], tt[-1]], [dH_dt_initial[3 + i], dH_dt_final[3 + i]], color="red", marker="o")
-            # axs[i, 2].scatter([tt[0], tt[-1]], [d2H_dt2_initial[3 + i], d2H_dt2_final[3 + i]], color="red", marker="o")
+            axs[i, 1].scatter([tt[0], tt[-1]], [dH_dt_initial[3 + i], dH_dt_final[3 + i]], color="red", marker="o")
+            axs[i, 2].scatter([tt[0], tt[-1]], [d2H_dt2_initial[3 + i], d2H_dt2_final[3 + i]], color="red", marker="o")
             axs[i, 1].scatter(t_des, dH_dt_des[3 + i], color="red", marker="x")
             axs[i, 2].scatter(t_des, d2H_dt2_des[3 + i], color="red", marker="x")
     for col in range(axs.shape[-1]):

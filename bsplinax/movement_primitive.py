@@ -76,22 +76,30 @@ class BsplineMP:
     def set_control_points(self, control_points: jnp.ndarray | SE3 = None):
         self.control_points = control_points
 
-    def set_boundary_derivatives_to_zero(self):
-        # Repeat control points to set the initial and final velocities and accelerations to zero (default)
+    def set_boundary_derivatives_to_zero(self, up_to_order: int = 2):
+        # Repeat control points to set the initial and final derivatives up to given order to zero
+        # By default, this sets initial and final velocities/accelerations/... to zero
         assert self.control_points is not None
 
-        # Handle SE3 control points
+        # Assert that up_to_order is valid
+        assert 1 <= up_to_order <= self.degree, f"up_to_order={up_to_order} must be in [1, {self.degree}]"
+
+        # Generate indices: [1, 2, ..., up_to_order]
+        indices = jnp.arange(1, up_to_order + 1)
+
         if isinstance(self.control_points, SE3):
-            # Use tree_map to update indices in the pytree leaves
-            self.control_points = jax.tree_util.tree_map(
-                lambda x: x.at[1].set(x[0]).at[-2].set(x[-1]).at[2].set(x[0]).at[-3].set(x[-1]), self.control_points
-            )
+            # Handle SE3 control points
+            # Build update function that pads control points
+            def pad_control_points(cp):
+                result = cp.at[indices].set(cp[0])
+                result = result.at[-(indices + 1)].set(cp[-1])
+                return result
+
+            self.control_points = jax.tree_util.tree_map(pad_control_points, self.control_points)
         else:
             # Handle regular jnp.ndarray control points
-            self.control_points = self.control_points.at[1].set(self.control_points[0])
-            self.control_points = self.control_points.at[-2].set(self.control_points[-1])
-            self.control_points = self.control_points.at[2].set(self.control_points[0])
-            self.control_points = self.control_points.at[-3].set(self.control_points[-1])
+            self.control_points = self.control_points.at[indices].set(self.control_points[0])
+            self.control_points = self.control_points.at[-(indices + 1)].set(self.control_points[-1])
 
 
 class BsplineMPRn(BsplineMP):
@@ -263,6 +271,9 @@ class BsplineMPSO3R3(BsplineMP):
     """B-spline movement primitive over SO(3)xR3.
 
     Control points are stored as batched SE3 objects.
+
+    Even though the control points are in SE3, the Bspline and the interpolation is defined over the tangent space so(3)xR3.
+    The interpolation in so(3) is done on the tangent space of the first control point rotation.
     """
 
     def __init__(
@@ -424,6 +435,7 @@ class BsplineMPSO3R3(BsplineMP):
         assert 0.0 <= t <= self.phase_time.total_duration, f"t={t} outside [0, {self.phase_time.total_duration}]"
         idx = jnp.argmin(jnp.abs(self.phase_time.tt - t))
 
+        # TODO - is this correct?
         # Convert control points to so(3) x R3
         log_rotations = control_points.rotation().log()
         translations = control_points.translation()
@@ -473,11 +485,12 @@ class BsplineMPSO3R3(BsplineMP):
 
     def get_trajectory(self, control_points: SE3 = None, in_phase: bool = False) -> TrajectorySE3:
         # The interpolation is done in so(3) x R3
-        # We use the identity rotation as reference and its tangent space
+        # We use the first control rotation as reference for the tangent space
         if control_points is None:
             control_points = self.control_points
 
-        log_rotations = self.control_points.rotation().log()
+        rotation_base = SO3(control_points.rotation().wxyz[0])  # Reference rotation for tangent space
+        log_rotations = rotation_base.inverse().multiply(self.control_points.rotation()).log()
         translations = self.control_points.translation()
         log_rot_trans = jnp.concatenate([log_rotations, translations], axis=-1)
 
@@ -486,9 +499,9 @@ class BsplineMPSO3R3(BsplineMP):
         d2h_ds2 = self.bspline_basis.d2B_ds2 @ log_rot_trans
         d3h_ds3 = self.bspline_basis.d3B_ds3 @ log_rot_trans
 
-        # Map to SO(3)xR3
+        # Map from so(3)xR3 to SE(3)
         H = SE3.from_rotation_and_translation(
-            rotation=SO3.exp(h[..., :3]),
+            rotation=rotation_base.multiply(SO3.exp(h[..., :3])),
             translation=h[..., 3:],
         )
 
@@ -499,7 +512,7 @@ class BsplineMPSO3R3(BsplineMP):
         dr_ds = self.phase_time.dr_ds[..., None]
         d2r_ds2 = self.phase_time.d2r_ds2[..., None]
 
-        # TODO - this formulas are wrong - we need to use the left/right Jacobians
+        # TODO - this formulas might be wrong - we need to use the left/right Jacobians
         return TrajectorySE3(
             H=H,
             dH=dh_ds * r_s,

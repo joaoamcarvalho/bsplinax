@@ -7,7 +7,7 @@ from bsplinax.phase_time import PhaseTimeLinear
 
 if __name__ == "__main__":
     bmp = BsplineMPRn(
-        degree=4, num_control_points=12, num_phase_points=512, total_duration=3.0, phase_time_cls=PhaseTimeLinear
+        degree=3, num_control_points=13, num_phase_points=512, total_duration=3.0, phase_time_cls=PhaseTimeLinear
     )
     control_points = jnp.repeat(jnp.linspace(0, 1, bmp.num_control_points)[:, None], 2, axis=-1)
     # Add some noise to the inner control points
@@ -22,7 +22,7 @@ if __name__ == "__main__":
     dq_dt_initial = jnp.array([0.1, 0.2])
     dq_dt_final = jnp.array([0.1, -0.1])
     d2q_dt2_initial = jnp.array([0.0, 0.0])
-    d2q_dt2_final = jnp.array([0.0, 0.0])
+    d2q_dt2_final = jnp.array([0.0, -1.0])
     bmp.set_boundary_conditions(
         q_initial=q_initial,
         q_final=q_final,
