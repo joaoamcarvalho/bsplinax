@@ -55,25 +55,45 @@ def rot_align_a_to_b(a: jnp.ndarray, b: jnp.ndarray) -> jl.SO3:
 
 def make_noisy_pointing_rotations(
     key: jax.Array,
-    target: jnp.ndarray = jnp.array([1.0, 1.0, 1.0]),
-    base_axis: jnp.ndarray = jnp.array([0.0, 0.0, 1.0]),
+    rot_init: jnp.ndarray | jl.SO3,
+    rot_target: jnp.ndarray | jl.SO3,
     n: int = 12,
-    noise_std_rad: float = 0.5,
+    noise_std_rad: float = 0.05,
 ) -> jl.SO3:
     """
-    Returns SO(3) elements.
-    Each rotation roughly points +z to `target`, with small left-multiplied noise.
+    Returns SO(3) elements that interpolate between `rot_init` and `rot_target`
+    along the geodesic, with small left-multiplied noise in the Lie algebra.
+
+    Args:
+        key: PRNG key.
+        rot_init: Initial rotation (3x3 matrix or SO3).
+        rot_target: Target rotation (3x3 matrix or SO3).
+        n: Number of samples (>= 2).
+        noise_std_rad: Standard deviation of isotropic noise (radians).
+
+    Returns:
+        Batched jl.SO3 of shape (n,) representing noisy interpolation poses.
     """
-    # Base rotation: align +z to target
-    R_base = rot_align_a_to_b(base_axis, target)
+    if n < 2:
+        raise ValueError("n must be at least 2 for interpolation.")
 
-    # Sample small axis-angle noise vectors and left-multiply
+    def _to_so3(rot) -> jl.SO3:
+        return rot if isinstance(rot, jl.SO3) else jl.SO3.from_matrix(rot)
+
+    R_init = _to_so3(rot_init)
+    R_target = _to_so3(rot_target)
+
+    delta = (R_init.inverse() @ R_target).log()
+    ts = jnp.linspace(0.0, 1.0, n)
+
+    def interp_so3(t):
+        return R_init @ jl.SO3.exp(t * delta)
+
+    base_rots = vmap(interp_so3)(ts)
     keys = jax.random.split(key, n)
-    noise_vecs = vmap(lambda k: noise_std_rad * jax.random.normal(k, (3,)))(keys)
-    R_noises = vmap(jl.SO3.exp)(noise_vecs)
-
-    # Compose rotations
-    return R_noises.multiply(R_base)
+    noise_rots = vmap(lambda k: jl.SO3.exp(noise_std_rad * jax.random.normal(k, (3,))))(keys)
+    noisy_rots = vmap(lambda noise_r, base_r: noise_r @ base_r)(noise_rots, base_rots)
+    return noisy_rots
 
 
 def plot_SE3_path(
