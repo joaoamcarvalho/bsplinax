@@ -32,6 +32,7 @@ class TrajectoryRn:
 
 @struct.dataclass
 class TrajectorySE3:
+    frame: str = "world"  # Reference frame where poses, velocities, etc. are expressed
     H: SE3 | None = None  # Batched SE3 poses
     dH: jnp.ndarray | None = None  # Twist (6D: angular + linear velocity)
     ddH: jnp.ndarray | None = None  # Acceleration
@@ -91,7 +92,6 @@ class BsplineMP:
 
         if isinstance(self.control_points, SE3):
             # Handle SE3 control points
-            # Build update function that pads control points
             def pad_control_points(cp):
                 result = cp.at[indices].set(cp[0])
                 result = result.at[-(indices + 1)].set(cp[-1])
@@ -102,6 +102,74 @@ class BsplineMP:
             # Handle regular jnp.ndarray control points
             self.control_points = self.control_points.at[indices].set(self.control_points[0])
             self.control_points = self.control_points.at[-(indices + 1)].set(self.control_points[-1])
+
+    def _apply_boundary_derivatives_vector(
+        self,
+        control_points: jnp.ndarray,
+        vel_initial: jnp.ndarray | None,
+        vel_final: jnp.ndarray | None,
+        acc_initial: jnp.ndarray | None,
+        acc_final: jnp.ndarray | None,
+    ) -> jnp.ndarray:
+        """
+        Enforce boundary velocity and acceleration conditions on vector-valued control points.
+
+        - values: [num_ctrl, dim]
+        - vel_*: [dim] in time units
+        - acc_*: [dim] in time units
+        """
+        assert control_points is not None
+        dim = control_points.shape[-1]
+
+        # Defaults to zeros if not provided
+        if vel_initial is None:
+            vel_initial = jnp.zeros(dim)
+        if vel_final is None:
+            vel_final = jnp.zeros(dim)
+        if acc_initial is None:
+            acc_initial = jnp.zeros(dim)
+        if acc_final is None:
+            acc_final = jnp.zeros(dim)
+
+        # Phase/time scalars
+        r0 = self.phase_time.r[0]
+        rT = self.phase_time.r[-1]
+        dr0 = self.phase_time.dr_ds[0]
+        drT = self.phase_time.dr_ds[-1]
+
+        # Basis values at boundaries
+        dB0 = self.bspline_basis.dB_ds[0, 0]
+        dBT = self.bspline_basis.dB_ds[-1, -1]
+
+        d2B00 = self.bspline_basis.d2B_ds2[0, 0]
+        d2B01 = self.bspline_basis.d2B_ds2[0, 1]
+        d2B02 = self.bspline_basis.d2B_ds2[0, 2]
+
+        d2BTT = self.bspline_basis.d2B_ds2[-1, -1]
+        d2BTm1 = self.bspline_basis.d2B_ds2[-1, -2]
+        d2BTm2 = self.bspline_basis.d2B_ds2[-1, -3]
+
+        # Velocities in phase
+        dp_ds_initial = vel_initial / r0
+        dp_ds_final = vel_final / rT
+
+        # Set first derivative constraints (indices 1 and -2)
+        control_points = control_points.at[1].set(control_points[0] - dp_ds_initial / dB0)
+        control_points = control_points.at[-2].set(control_points[-1] - dp_ds_final / dBT)
+
+        # Accelerations in phase
+        d2p_ds2_initial = (acc_initial - dp_ds_initial * dr0 * r0) / (r0**2)
+        d2p_ds2_final = (acc_final - dp_ds_final * drT * rT) / (rT**2)
+
+        # Set second derivative constraints (indices 2 and -3)
+        control_points = control_points.at[2].set(
+            (d2p_ds2_initial - d2B00 * control_points[0] - d2B01 * control_points[1]) / d2B02
+        )
+        control_points = control_points.at[-3].set(
+            (d2p_ds2_final - d2BTT * control_points[-1] - d2BTm1 * control_points[-2]) / d2BTm2
+        )
+
+        return control_points
 
 
 class BsplineMPRn(BsplineMP):
@@ -139,47 +207,11 @@ class BsplineMPRn(BsplineMP):
         if q_final is not None:
             self.control_points = self.control_points.at[-1].set(q_final)
 
-        # Set initial and final velocities
-        if dq_dt_initial is None:
-            dq_dt_initial = jnp.zeros(self.num_dof)
-        dp_ds_initial = dq_dt_initial / self.phase_time.r[0]
-        self.control_points = self.control_points.at[1].set(
-            self.control_points[0] - dp_ds_initial / self.bspline_basis.dB_ds[0, 0]
+        # Shared helper for velocity and acceleration boundary conditions
+        updated = self._apply_boundary_derivatives_vector(
+            self.control_points, dq_dt_initial, dq_dt_final, d2q_dt2_initial, d2q_dt2_final
         )
-        if dq_dt_final is None:
-            dq_dt_final = jnp.zeros(self.num_dof)
-        dp_ds_final = dq_dt_final / self.phase_time.r[-1]
-        self.control_points = self.control_points.at[-2].set(
-            self.control_points[-1] - dp_ds_final / self.bspline_basis.dB_ds[-1, -1]
-        )
-
-        # Set initial and final accelerations
-        if d2q_dt2_initial is None:
-            d2q_dt2_initial = jnp.zeros(self.num_dof)
-        d2p_ds2_initial = (d2q_dt2_initial - dp_ds_initial * self.phase_time.dr_ds[0] * self.phase_time.r[0]) / (
-            self.phase_time.r[0] ** 2
-        )
-        self.control_points = self.control_points.at[2].set(
-            (
-                d2p_ds2_initial
-                - self.bspline_basis.d2B_ds2[0, 0] * self.control_points[0]
-                - self.bspline_basis.d2B_ds2[0, 1] * self.control_points[1]
-            )
-            / self.bspline_basis.d2B_ds2[0, 2]
-        )
-        if d2q_dt2_final is None:
-            d2q_dt2_final = jnp.zeros(self.num_dof)
-        d2p_ds2_final = (d2q_dt2_final - dp_ds_final * self.phase_time.dr_ds[-1] * self.phase_time.r[-1]) / (
-            self.phase_time.r[-1] ** 2
-        )
-        self.control_points = self.control_points.at[-3].set(
-            (
-                d2p_ds2_final
-                - self.bspline_basis.d2B_ds2[-1, -1] * self.control_points[-1]
-                - self.bspline_basis.d2B_ds2[-1, -2] * self.control_points[-2]
-            )
-            / self.bspline_basis.d2B_ds2[-1, -3]
-        )
+        self.control_points = self.control_points.at[:].set(updated)
 
     def set_constraint_at_time(
         self,
@@ -293,7 +325,7 @@ class BsplineMPSO3R3(BsplineMP):
 
     @property
     def num_dof_rotation(self) -> int:
-        return 3  # so(3) rotation
+        return 3  # so(3) rotation tangent space
 
     @property
     def num_dof_translation(self) -> int:
@@ -316,19 +348,16 @@ class BsplineMPSO3R3(BsplineMP):
         Sets boundary conditions for the B-spline movement primitive.
         Defaults derivatives to zero if not specified.
 
-        We assume that the inputs dH_dt and d2H_dt2 are given in the tangent space so(3)xR3, centered at the rotation of the first control point.
+        We assume that the inputs dH_dt and d2H_dt2 are given in the tangent space so(3)xR3 that is centered at the rotation of the first control point.
         """
         assert self.control_points is not None
 
-        # Set initial and final poses
+        # Set initial and final poses on SE3 control points
         if H_initial is not None:
-            # Update control_points at index 0
             self.control_points = jax.tree_util.tree_map(
                 lambda cp, hi: cp.at[0].set(hi), self.control_points, H_initial
             )
-
         if H_final is not None:
-            # Update control_points at index -1
             self.control_points = jax.tree_util.tree_map(lambda cp, hf: cp.at[-1].set(hf), self.control_points, H_final)
 
         # Build in so(3) x R3
@@ -339,90 +368,20 @@ class BsplineMPSO3R3(BsplineMP):
         # Validate no singularities
         validate_rotation_singularities(log_rotations)
 
-        if dH_dt_initial is None:
-            dH_dt_initial = jnp.zeros(6)
-        dH_ds_angular_vel_initial = dH_dt_initial[:3] / self.phase_time.r[0]
-        dH_ds_linear_vel_initial = dH_dt_initial[3:] / self.phase_time.r[0]
+        # Concatenate to a single vector field [so3 | R3]
+        log_rot_trans = jnp.concatenate([log_rotations, translations], axis=-1)
 
-        log_rotations = log_rotations.at[1].set(
-            log_rotations[0] - dH_ds_angular_vel_initial / self.bspline_basis.dB_ds[0, 0]
-        )
-
-        translations = translations.at[1].set(
-            translations[0] - dH_ds_linear_vel_initial / self.bspline_basis.dB_ds[0, 0]
-        )
-
-        if dH_dt_final is None:
-            dH_dt_final = jnp.zeros(6)
-        dH_ds_angular_vel_final = dH_dt_final[:3] / self.phase_time.r[-1]
-        dH_ds_linear_vel_final = dH_dt_final[3:] / self.phase_time.r[-1]
-
-        log_rotations = log_rotations.at[-2].set(
-            log_rotations[-1] - dH_ds_angular_vel_final / self.bspline_basis.dB_ds[-1, -1]
-        )
-        translations = translations.at[-2].set(
-            translations[-1] - dH_ds_linear_vel_final / self.bspline_basis.dB_ds[-1, -1]
-        )
-
-        # Set accelerations
-        if d2H_dt2_initial is None:
-            d2H_dt2_initial = jnp.zeros(6)
-        d2H_ds_angular_accel_initial = (
-            d2H_dt2_initial[:3] - dH_ds_angular_vel_initial * self.phase_time.dr_ds[0] * self.phase_time.r[0]
-        ) / (self.phase_time.r[0] ** 2)
-        d2H_ds_linear_accel_initial = (
-            d2H_dt2_initial[3:] - dH_ds_linear_vel_initial * self.phase_time.dr_ds[0] * self.phase_time.r[0]
-        ) / (self.phase_time.r[0] ** 2)
-
-        log_rotations = log_rotations.at[2].set(
-            (
-                d2H_ds_angular_accel_initial
-                - self.bspline_basis.d2B_ds2[0, 0] * log_rotations[0]
-                - self.bspline_basis.d2B_ds2[0, 1] * log_rotations[1]
-            )
-            / self.bspline_basis.d2B_ds2[0, 2]
-        )
-        translations = translations.at[2].set(
-            (
-                d2H_ds_linear_accel_initial
-                - self.bspline_basis.d2B_ds2[0, 0] * translations[0]
-                - self.bspline_basis.d2B_ds2[0, 1] * translations[1]
-            )
-            / self.bspline_basis.d2B_ds2[0, 2]
-        )
-
-        if d2H_dt2_final is None:
-            d2H_dt2_final = jnp.zeros(6)
-        d2H_ds_angular_accel_final = (
-            d2H_dt2_final[:3] - dH_ds_angular_vel_final * self.phase_time.dr_ds[-1] * self.phase_time.r[-1]
-        ) / (self.phase_time.r[-1] ** 2)
-        d2H_ds_linear_accel_final = (
-            d2H_dt2_final[3:] - dH_ds_linear_vel_final * self.phase_time.dr_ds[-1] * self.phase_time.r[-1]
-        ) / (self.phase_time.r[-1] ** 2)
-
-        log_rotations = log_rotations.at[-3].set(
-            (
-                d2H_ds_angular_accel_final
-                - self.bspline_basis.d2B_ds2[-1, -1] * log_rotations[-1]
-                - self.bspline_basis.d2B_ds2[-1, -2] * log_rotations[-2]
-            )
-            / self.bspline_basis.d2B_ds2[-1, -3]
-        )
-        translations = translations.at[-3].set(
-            (
-                d2H_ds_linear_accel_final
-                - self.bspline_basis.d2B_ds2[-1, -1] * translations[-1]
-                - self.bspline_basis.d2B_ds2[-1, -2] * translations[-2]
-            )
-            / self.bspline_basis.d2B_ds2[-1, -3]
+        # Apply shared boundary derivative logic
+        log_rot_trans = self._apply_boundary_derivatives_vector(
+            log_rot_trans, dH_dt_initial, dH_dt_final, d2H_dt2_initial, d2H_dt2_final
         )
 
         # Validate updated rotations
-        validate_rotation_singularities(log_rotations)
+        validate_rotation_singularities(log_rot_trans[..., :3])
 
         # Reconstruct batched SE3 objects
         self.control_points = SE3.from_rotation_and_translation(
-            rotation=rotation_base.multiply(SO3.exp(log_rotations)), translation=translations
+            rotation=rotation_base.multiply(SO3.exp(log_rot_trans[..., :3])), translation=log_rot_trans[..., 3:]
         )
 
     def set_constraint_at_time(
@@ -435,6 +394,8 @@ class BsplineMPSO3R3(BsplineMP):
     ) -> None:
         """Find the closest (in L2-norm) control points such that the B-spline
         trajectory satisfies pose/velocity/acceleration constraints at time t.
+
+        We assume that the inputs dH_dt and d2H_dt2 are given in the tangent space so(3)xR3 that is centered at the rotation of the first control point.
 
         Constraints are specified in so(3) x R3 tangent space.
 
@@ -512,6 +473,9 @@ class BsplineMPSO3R3(BsplineMP):
     def get_trajectory(self, control_points: SE3 = None, in_phase: bool = False) -> TrajectorySE3:
         # The interpolation is done in so(3) x R3
         # We use the first control rotation as reference for the tangent space
+
+        raise NotImplementedError("This method needs to be updated to correctly handle body-frame velocities.")
+
         if control_points is None:
             control_points = self.control_points
 
@@ -542,32 +506,13 @@ class BsplineMPSO3R3(BsplineMP):
         dr_ds = self.phase_time.dr_ds[..., None]
         d2r_ds2 = self.phase_time.d2r_ds2[..., None]
 
-        # Use left Jacobian for proper angular velocity transformation
-        # For each timestep, compute J_left @ dh_ds[angular]
-        omega_tangent = dh_ds[..., :3]  # Angular velocity in tangent space
-        v_linear = dh_ds[..., 3:]  # Linear velocity (unchanged)
+        # Represent the twist dH_ds in the world frame
+        dh_ds_angular = dh_ds[..., :3]  # Angular velocity in tangent space of each pose
+        dh_ds_linear = dh_ds[..., 3:]  # Linear velocity (unchanged)
 
-        # Compute left Jacobian for each rotation along trajectory
-        # J_left maps tangent space velocities to body frame angular velocities
-        def compute_left_jacobian(theta_vec):
-            """Left Jacobian of SO(3) exponential map."""
-            theta = jnp.linalg.norm(theta_vec)
-
-            # Handle small angles with Taylor expansion
-            theta_small = theta < 1e-6
-
-            # For small angles: J ≈ I + 0.5 * [theta]_x
-            J_small = jnp.eye(3) + 0.5 * SO3.hat(theta_vec)
-
-            # For regular angles: J = I + ((1-cos(theta))/theta^2) * [theta]_x + ((theta-sin(theta))/theta^3) * [theta]_x^2
-            k = theta_vec / theta
-            K = SO3.hat(k)
-            J_regular = jnp.eye(3) + ((1 - jnp.cos(theta)) / theta) * K + ((theta - jnp.sin(theta)) / theta) * (K @ K)
-
-            return jnp.where(theta_small, J_small, J_regular)
-
-        # Vectorized Jacobian computation for all trajectory points
-        J_left = jax.vmap(compute_left_jacobian)(h[..., :3])
+        dh_ds_angular_world = H.rotation().multiply(
+            SO3.from_matrix(J_right @ dh_ds_angular)
+        )  # Transform to world frame
 
         # Transform angular velocities: omega_body = J_left @ omega_tangent
         omega_body = jnp.einsum("...ij,...j->...i", J_left, omega_tangent)
