@@ -7,6 +7,8 @@ from bsplinax.phase_time import PhaseTime, PhaseTimeLinear
 
 from jaxlie import SO3, SE3
 
+from bsplinax.utils import validate_rotation_singularities
+
 
 def maybe_index(x, idx):
     return None if x is None else x[idx]
@@ -272,8 +274,14 @@ class BsplineMPSO3R3(BsplineMP):
 
     Control points are stored as batched SE3 objects.
 
-    Even though the control points are in SE3, the Bspline and the interpolation is defined over the tangent space so(3)xR3.
+    Even though the control points are in SE3, the Bspline and the interpolation is defined over a single the tangent space so(3)xR3.
     The interpolation in so(3) is done on the tangent space of the first control point rotation.
+    Note that this implementation is different from the cumulative Bspline defined in SO(3).
+
+    See the following references for motivations to separate SE(3) into SO(3)xR3:
+    - https://journals.sagepub.com/doi/full/10.1177/0278364919839765
+    - https://openaccess.thecvf.com/content_CVPR_2020/papers/Sommer_Efficient_Derivative_Computation_for_Cumulative_B-Splines_on_Lie_Groups_CVPR_2020_paper.pdf
+    - https://arxiv.org/pdf/2405.17278
     """
 
     def __init__(
@@ -304,8 +312,11 @@ class BsplineMPSO3R3(BsplineMP):
         d2H_dt2_initial: jnp.ndarray = None,  # [angular_accel, linear_accel]
         d2H_dt2_final: jnp.ndarray = None,  # [angular_accel, linear_accel]
     ):
-        """Sets boundary conditions for the B-spline movement primitive.
+        """
+        Sets boundary conditions for the B-spline movement primitive.
         Defaults derivatives to zero if not specified.
+
+        We assume that the inputs dH_dt and d2H_dt2 are given in the tangent space so(3)xR3, centered at the rotation of the first control point.
         """
         assert self.control_points is not None
 
@@ -321,9 +332,12 @@ class BsplineMPSO3R3(BsplineMP):
             self.control_points = jax.tree_util.tree_map(lambda cp, hf: cp.at[-1].set(hf), self.control_points, H_final)
 
         # Build in so(3) x R3
-        # TODO - is this correct?
-        log_rotations = self.control_points.rotation().log()
+        rotation_base = SO3(self.control_points.rotation().wxyz[0])
+        log_rotations = rotation_base.inverse().multiply(self.control_points.rotation()).log()
         translations = self.control_points.translation()
+
+        # Validate no singularities
+        validate_rotation_singularities(log_rotations)
 
         if dH_dt_initial is None:
             dH_dt_initial = jnp.zeros(6)
@@ -403,9 +417,12 @@ class BsplineMPSO3R3(BsplineMP):
             / self.bspline_basis.d2B_ds2[-1, -3]
         )
 
+        # Validate updated rotations
+        validate_rotation_singularities(log_rotations)
+
         # Reconstruct batched SE3 objects
         self.control_points = SE3.from_rotation_and_translation(
-            rotation=SO3.exp(log_rotations), translation=translations
+            rotation=rotation_base.multiply(SO3.exp(log_rotations)), translation=translations
         )
 
     def set_constraint_at_time(
@@ -435,10 +452,14 @@ class BsplineMPSO3R3(BsplineMP):
         assert 0.0 <= t <= self.phase_time.total_duration, f"t={t} outside [0, {self.phase_time.total_duration}]"
         idx = jnp.argmin(jnp.abs(self.phase_time.tt - t))
 
-        # TODO - is this correct?
         # Convert control points to so(3) x R3
-        log_rotations = control_points.rotation().log()
+        rotation_base = SO3(control_points.rotation().wxyz[0])
+        log_rotations = rotation_base.inverse().multiply(control_points.rotation()).log()
         translations = control_points.translation()
+
+        # Validate no singularities
+        validate_rotation_singularities(log_rotations)
+
         log_rot_trans = jnp.concatenate([log_rotations, translations], axis=-1)
 
         rows = []
@@ -447,7 +468,9 @@ class BsplineMPSO3R3(BsplineMP):
         # Pose constraint (in so(3) x R3)
         if H is not None:
             rows.append(self.bspline_basis.B[idx])
-            h_constraint = jnp.concatenate([H.rotation().log(), H.translation()], axis=-1)
+            h_constraint = jnp.concatenate(
+                [rotation_base.inverse().multiply(H.rotation()).log(), H.translation()], axis=-1
+            )
             rhs.append(h_constraint)
 
         # Velocity constraint
@@ -478,9 +501,12 @@ class BsplineMPSO3R3(BsplineMP):
         # Update control points in so(3) x R3
         log_rot_trans_new = log_rot_trans + correction
 
+        # Validate updated rotations
+        validate_rotation_singularities(log_rot_trans_new[..., :3])
+
         # Convert back to SE3
         self.control_points = SE3.from_rotation_and_translation(
-            rotation=SO3.exp(log_rot_trans_new[..., :3]), translation=log_rot_trans_new[..., 3:]
+            rotation=rotation_base.multiply(SO3.exp(log_rot_trans_new[..., :3])), translation=log_rot_trans_new[..., 3:]
         )
 
     def get_trajectory(self, control_points: SE3 = None, in_phase: bool = False) -> TrajectorySE3:
@@ -492,6 +518,10 @@ class BsplineMPSO3R3(BsplineMP):
         rotation_base = SO3(control_points.rotation().wxyz[0])  # Reference rotation for tangent space
         log_rotations = rotation_base.inverse().multiply(self.control_points.rotation()).log()
         translations = self.control_points.translation()
+
+        # Validate no singularities
+        validate_rotation_singularities(log_rotations)
+
         log_rot_trans = jnp.concatenate([log_rotations, translations], axis=-1)
 
         h = self.bspline_basis.B @ log_rot_trans
@@ -512,10 +542,42 @@ class BsplineMPSO3R3(BsplineMP):
         dr_ds = self.phase_time.dr_ds[..., None]
         d2r_ds2 = self.phase_time.d2r_ds2[..., None]
 
-        # TODO - this formulas might be wrong - we need to use the left/right Jacobians
+        # Use left Jacobian for proper angular velocity transformation
+        # For each timestep, compute J_left @ dh_ds[angular]
+        omega_tangent = dh_ds[..., :3]  # Angular velocity in tangent space
+        v_linear = dh_ds[..., 3:]  # Linear velocity (unchanged)
+
+        # Compute left Jacobian for each rotation along trajectory
+        # J_left maps tangent space velocities to body frame angular velocities
+        def compute_left_jacobian(theta_vec):
+            """Left Jacobian of SO(3) exponential map."""
+            theta = jnp.linalg.norm(theta_vec)
+
+            # Handle small angles with Taylor expansion
+            theta_small = theta < 1e-6
+
+            # For small angles: J ≈ I + 0.5 * [theta]_x
+            J_small = jnp.eye(3) + 0.5 * SO3.hat(theta_vec)
+
+            # For regular angles: J = I + ((1-cos(theta))/theta^2) * [theta]_x + ((theta-sin(theta))/theta^3) * [theta]_x^2
+            k = theta_vec / theta
+            K = SO3.hat(k)
+            J_regular = jnp.eye(3) + ((1 - jnp.cos(theta)) / theta) * K + ((theta - jnp.sin(theta)) / theta) * (K @ K)
+
+            return jnp.where(theta_small, J_small, J_regular)
+
+        # Vectorized Jacobian computation for all trajectory points
+        J_left = jax.vmap(compute_left_jacobian)(h[..., :3])
+
+        # Transform angular velocities: omega_body = J_left @ omega_tangent
+        omega_body = jnp.einsum("...ij,...j->...i", J_left, omega_tangent)
+
+        # Combine angular and linear velocities
+        dH_corrected = jnp.concatenate([omega_body, v_linear], axis=-1)
+
         return TrajectorySE3(
             H=H,
-            dH=dh_ds * r_s,
+            dH=dH_corrected * r_s,
             ddH=d2h_ds2 * r_s**2 + dh_ds * dr_ds * r_s,
             dddH=d3h_ds3 * r_s**3 + 3 * d2h_ds2 * dr_ds * r_s**2 + dh_ds * d2r_ds2 * r_s**2 + dh_ds * dr_ds**2 * r_s,
         )

@@ -38,7 +38,7 @@ if __name__ == "__main__":
     traj_data = TrajectoryRn(q=q_t_data, dq=dq_dt_data)
 
     # Fit control points to data (position and velocity) in phase space
-    bmp = BsplineMPRn(degree=3, num_control_points=16, num_phase_points=num_phase_points, total_duration=total_duration)
+    bmp = BsplineMPRn(degree=5, num_control_points=20, num_phase_points=num_phase_points, total_duration=total_duration)
     B = jnp.concatenate([bmp.bspline_basis.B, bmp.bspline_basis.dB_ds], axis=0)
     p_dp = jnp.concatenate([traj_data.q, traj_data.dq / bmp.phase_time.r[:, None]], axis=0)
     control_points = jnp.linalg.lstsq(B, p_dp, rcond=None)[0]
@@ -51,6 +51,10 @@ if __name__ == "__main__":
         q_initial=q_initial, q_final=q_final, dq_dt_initial=dq_dt_initial, dq_dt_final=dq_dt_final
     )
     traj_pred = bmp.get_trajectory()
+    # Reconstruction error
+    mse_position = jnp.mean((traj_data.q - traj_pred.q) ** 2)
+    mse_velocity = jnp.mean((traj_data.dq - traj_pred.dq) ** 2)
+    print(f"Reconstruction MSE - Position: {mse_position:.6f}, Velocity: {mse_velocity:.6f}")
 
     # Plot data and fitted B-spline
     # In 2D space
