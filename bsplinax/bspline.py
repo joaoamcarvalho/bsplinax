@@ -86,7 +86,9 @@ class BsplineBasis(abc.ABC):
     ):
         if is_clamped:
             assert num_control_points > 2 * (degree + 1), (
-                f"For clamped B-splines, num_control_points > 2*(degree+1) to allow setting boundary conditions. But got num_control_points={num_control_points}, degree={degree}."
+                f"For clamped B-splines with boundary conditions (position, velocity, acceleration at both ends), "
+                f"num_control_points > 2*(degree+1) is required to have at least one free control point. "
+                f"Got num_control_points={num_control_points}, degree={degree}, minimum required: {2 * (degree + 1) + 1}."
             )
 
         self.degree = degree
