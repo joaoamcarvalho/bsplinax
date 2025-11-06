@@ -147,19 +147,19 @@ if __name__ == "__main__":
     control_points_trans = jnp.repeat(jnp.linspace(0, 1, bmp.num_control_points)[:, None], 3, axis=-1)
     key = jax.random.PRNGKey(0)
     rot_init = jl.SO3.identity()
-    rot_target_v = jnp.array([0.0, 0.0, jnp.pi])
+    rot_target_v = jnp.array([0.0, 0.0, 5 / 6 * jnp.pi])
     rot_target = jl.SO3.exp(rot_target_v)
     control_point_rot = make_noisy_pointing_rotations(
-        key, rot_init=rot_init, rot_target=rot_target, n=bmp.num_control_points, noise_std_rad=0.05
+        key, rot_init=rot_init, rot_target=rot_target, n=bmp.num_control_points, noise_std_rad=0.1
     )
     control_points_trans = control_points_trans.at[1:-1].add(
-        0.2 * jax.random.normal(key, shape=control_points_trans[1:-1].shape)
+        0.1 * jax.random.normal(key, shape=control_points_trans[1:-1].shape)
     )
     control_points = jl.SE3.from_rotation_and_translation(rotation=control_point_rot, translation=control_points_trans)
     bmp.set_control_points(control_points)
     bmp.set_boundary_derivatives_to_zero()
 
-    dH_dt_initial = jnp.array([0.0, 0.0, 0.0, 0.1, 0.2, 0.0])  # angular, linear velocities
+    dH_dt_initial = jnp.array([0.5, 0.0, 0.0, 0.1, 0.2, 0.0])  # angular, linear velocities
     dH_dt_final = jnp.array([0.0, 0.0, 0.0, 0.1, -0.1, 0.0])
     dH_dt_initial = jnp.zeros(6)
     dH_dt_final = jnp.zeros(6)
@@ -176,7 +176,7 @@ if __name__ == "__main__":
 
     t_des = bmp.phase_time.total_duration / 2
     H_des = jl.SE3.from_rotation_and_translation(
-        rotation=jl.SO3.exp(-rot_target_v / 2), translation=jnp.array([0.5, 0.5, 0.5])
+        rotation=jl.SO3.exp(rot_target_v / 2), translation=jnp.array([0.5, 0.5, 0.5])
     )
     dH_dt_des = jnp.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     d2H_dt2_des = jnp.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])

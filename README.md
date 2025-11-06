@@ -1,6 +1,6 @@
 # Bsplinex
 
-Bsplines in jax.
+Bsplines in Rn and SO(3)xR3 in jax.
 
 ## Installation
 

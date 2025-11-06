@@ -146,9 +146,8 @@ def test_convex_hull_property_SO3R3(degree=3):
     )
 
     # Test rotation part inside convex hull in so(3)
-    # Use as reference the first rotation
-    trajectory_rot = trajectory.H.rotation().multiply(jl.SO3(trajectory.H.rotation().wxyz[0]).inverse()).log()
-    control_points_rot_logs = control_points.rotation().multiply(jl.SO3(control_points_rot.wxyz[0]).inverse()).log()
+    trajectory_rot = trajectory.H.rotation().log()
+    control_points_rot_logs = control_points.rotation().log()
     assert curve_inside_convex_hull(trajectory_rot, control_points_rot_logs), (
         "Convex hull property failed for SE3 rotation"
     )
