@@ -219,6 +219,112 @@ class BsplineMPRn(BsplineMP):
         )
         self.control_points = self.control_points.at[:].set(updated)
 
+    def fit_bspline_to_trajectory(
+        self,
+        trajectory: TrajectoryRn,
+        q_initial: jnp.ndarray = None,
+        q_final: jnp.ndarray = None,
+        dq_dt_initial: jnp.ndarray = None,
+        dq_dt_final: jnp.ndarray = None,
+        d2q_dt2_initial: jnp.ndarray = None,
+        d2q_dt2_final: jnp.ndarray = None,
+    ) -> jnp.ndarray:
+        """
+        Fit control points to the provided trajectory data while enforcing optional boundary constraints.
+        min_w ||B_data w - p_data||^2
+        s.t. A w = c
+        where:
+        - w: control points to optimize
+        - B_data: basis functions evaluated at data points (positions, velocities, accelerations)
+        - p_data: trajectory data (positions, velocities, accelerations)
+        - A: basis functions evaluated at boundary points
+        - c: boundary constraint values (positions, velocities, accelerations) in phase space
+
+        We solve this using a constrained least squares approach with the method of null space projection.
+        """
+        data_rows = []
+        data_rhs = []
+
+        if trajectory.q is not None:
+            data_rows.append(self.bspline_basis.B)
+            data_rhs.append(trajectory.q)
+
+        if trajectory.dq is not None:
+            dq_ds = trajectory.dq / self.phase_time.r[:, None]
+            data_rows.append(self.bspline_basis.dB_ds)
+            data_rhs.append(dq_ds)
+
+        if trajectory.ddq is not None:
+            if trajectory.dq is None:
+                raise ValueError("trajectory.dq must be provided when supplying trajectory.ddq.")
+            dq_ds = trajectory.dq / self.phase_time.r[:, None]
+            d2q_ds2 = (trajectory.ddq - dq_ds * self.phase_time.dr_ds[:, None] * self.phase_time.r[:, None]) / (
+                self.phase_time.r[:, None] ** 2
+            )
+            data_rows.append(self.bspline_basis.d2B_ds2)
+            data_rhs.append(d2q_ds2)
+
+        if not data_rows:
+            raise ValueError("At least one of trajectory.q, trajectory.dq, or trajectory.ddq must be provided.")
+
+        B_data = jnp.concatenate(data_rows, axis=0)
+        p_data = jnp.concatenate(data_rhs, axis=0)
+
+        constraint_rows = []
+        constraint_targets = []
+
+        # Constraints are defined in phase space
+        def add_constraint(row, target):
+            constraint_rows.append(row)
+            constraint_targets.append(target)
+
+        r0 = self.phase_time.r[0]
+        rT = self.phase_time.r[-1]
+        dr0 = self.phase_time.dr_ds[0]
+        drT = self.phase_time.dr_ds[-1]
+
+        if q_initial is not None:
+            add_constraint(self.bspline_basis.B[0], q_initial)
+        if q_final is not None:
+            add_constraint(self.bspline_basis.B[-1], q_final)
+
+        if dq_dt_initial is not None:
+            add_constraint(self.bspline_basis.dB_ds[0], dq_dt_initial / r0)
+        if dq_dt_final is not None:
+            add_constraint(self.bspline_basis.dB_ds[-1], dq_dt_final / rT)
+
+        if d2q_dt2_initial is not None:
+            assert dq_dt_initial is not None, "dq_dt_initial is required when specifying d2q_dt2_initial."
+            dq_ds_initial = dq_dt_initial / r0
+            d2q_ds2_initial = (d2q_dt2_initial - dq_ds_initial * dr0 * r0) / (r0**2)
+            add_constraint(self.bspline_basis.d2B_ds2[0], d2q_ds2_initial)
+
+        if d2q_dt2_final is not None:
+            assert dq_dt_final is not None, "dq_dt_final is required when specifying d2q_dt2_final."
+            dq_ds_final = dq_dt_final / rT
+            d2q_ds2_final = (d2q_dt2_final - dq_ds_final * drT * rT) / (rT**2)
+            add_constraint(self.bspline_basis.d2B_ds2[-1], d2q_ds2_final)
+
+        if not constraint_rows:
+            control_points = jnp.linalg.lstsq(B_data, p_data, rcond=None)[0]
+        else:
+            constraint_matrix = jnp.stack(constraint_rows, axis=0)
+            constraint_targets_matrix = jnp.stack(constraint_targets, axis=0)
+            control_points_constraints = jnp.linalg.lstsq(constraint_matrix, constraint_targets_matrix, rcond=None)[0]
+            residual = p_data - B_data @ control_points_constraints
+            q_full, _ = jnp.linalg.qr(constraint_matrix.T, mode="complete")
+            null_basis = q_full[
+                :, constraint_matrix.shape[-2] :
+            ]  # The columns [rank(A):] of Q form the null space of the constraint_matrix A
+            if null_basis.shape[-1] == 0:
+                control_points = control_points_constraints
+            else:
+                correction = jnp.linalg.lstsq(B_data @ null_basis, residual, rcond=None)[0]
+                control_points = control_points_constraints + null_basis @ correction
+
+        self.set_control_points(control_points)
+        return control_points
+
     def set_constraint_at_time(
         self,
         t: float,
@@ -227,7 +333,8 @@ class BsplineMPRn(BsplineMP):
         d2q_dt2: jnp.ndarray = None,
         control_points: jnp.ndarray = None,
     ) -> jnp.ndarray:
-        """Find the closest (in L2-norm) control points such that the B-spline
+        """
+        Find the closest (in L2-norm) control points such that the B-spline
         trajectory satisfies position/velocity/acceleration constraints at time t.
 
         min_w ||w - w0||^2
@@ -257,6 +364,7 @@ class BsplineMPRn(BsplineMP):
 
         # Acceleration constraint
         if d2q_dt2 is not None:
+            assert dq_dt is not None, "Velocity dq_dt must be provided if acceleration constraint is specified."
             rows.append(self.bspline_basis.d2B_ds2[idx])
             dq_ds = dq_dt / self.phase_time.r[idx]
             d2q_ds2 = (d2q_dt2 - dq_ds * self.phase_time.dr_ds[idx] * self.phase_time.r[idx]) / (
