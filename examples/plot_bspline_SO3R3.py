@@ -141,7 +141,12 @@ def plot_rotation_spline_on_sphere(rot_mats: jnp.ndarray, control_rot_mats: jnp.
 
 if __name__ == "__main__":
     bmp = BsplineMPSO3R3(
-        degree=5, num_control_points=14, num_phase_points=512, total_duration=3.0, phase_time_cls=PhaseTimeLinear
+        degree=5,
+        num_control_points=14,
+        num_phase_points=512,
+        total_duration=3.0,
+        phase_time_cls=PhaseTimeLinear,
+        rotation_representation="log",
     )
 
     control_points_trans = jnp.repeat(jnp.linspace(0, 1, bmp.num_control_points)[:, None], 3, axis=-1)
@@ -168,10 +173,10 @@ if __name__ == "__main__":
     bmp.set_boundary_conditions(
         H_initial=jax.tree_util.tree_map(lambda x: x[0], control_points),
         H_final=jax.tree_util.tree_map(lambda x: x[-1], control_points),
-        dH_dt_initial=dH_dt_initial,
-        dH_dt_final=dH_dt_final,
-        d2H_dt2_initial=d2H_dt2_initial,
-        d2H_dt2_final=d2H_dt2_final,
+        # dH_dt_initial=dH_dt_initial,
+        # dH_dt_final=dH_dt_final,
+        # d2H_dt2_initial=d2H_dt2_initial,
+        # d2H_dt2_final=d2H_dt2_final,
     )
 
     t_des = bmp.phase_time.total_duration / 2
@@ -180,7 +185,12 @@ if __name__ == "__main__":
     )
     dH_dt_des = jnp.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     d2H_dt2_des = jnp.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-    bmp.set_constraint_at_time(t_des, H=H_des, dH_dt=dH_dt_des, d2H_dt2=d2H_dt2_des)
+    bmp.set_constraint_at_time(
+        t_des,
+        H=H_des,
+        # dH_dt=dH_dt_des,
+        # d2H_dt2=d2H_dt2_des
+    )
 
     SE3_traj = bmp.get_trajectory()
     H_trans_initial = SE3_traj.H.translation()[0]
