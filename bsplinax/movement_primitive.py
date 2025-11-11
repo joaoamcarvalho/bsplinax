@@ -78,6 +78,7 @@ class BsplineMP:
 
     def set_control_points(self, control_points: jnp.ndarray | SE3 = None):
         self.control_points = control_points
+        self.boundary_derivatives_set = False
 
     def set_boundary_derivatives_to_zero(self, up_to_order: int = 2):
         # Repeat control points to set the initial and final derivatives up to given order to zero
@@ -85,23 +86,30 @@ class BsplineMP:
         assert self.control_points is not None
 
         # Assert that up_to_order is valid
+        if up_to_order is None:
+            up_to_order = self.degree
         assert 1 <= up_to_order <= self.degree, f"up_to_order={up_to_order} must be in [1, {self.degree}]"
 
-        # Generate indices: [1, 2, ..., up_to_order]
-        indices = jnp.arange(1, up_to_order + 1)
+        if not self.boundary_derivatives_set:
+            self.pad_size = up_to_order
 
-        if isinstance(self.control_points, SE3):
-            # Handle SE3 control points
-            def pad_control_points(cp):
-                result = cp.at[indices].set(cp[0])
-                result = result.at[-(indices + 1)].set(cp[-1])
-                return result
+            def pad_array(cp):
+                head = cp[:1]
+                tail = cp[-1:]
+                front_pad = jnp.repeat(head, self.pad_size, axis=0)
+                back_pad = jnp.repeat(tail, self.pad_size, axis=0)
+                middle = cp[1:-1]
+                return jnp.concatenate([head, front_pad, middle, back_pad, tail], axis=0)
 
-            self.control_points = jax.tree_util.tree_map(pad_control_points, self.control_points)
-        else:
-            # Handle regular jnp.ndarray control points
-            self.control_points = self.control_points.at[indices].set(self.control_points[0])
-            self.control_points = self.control_points.at[-(indices + 1)].set(self.control_points[-1])
+            if isinstance(self.control_points, SE3):
+                self.control_points = jax.tree_util.tree_map(pad_array, self.control_points)
+                num_control_points = self.control_points.translation().shape[0]
+            else:
+                self.control_points = pad_array(self.control_points)
+                num_control_points = self.control_points.shape[0]
+
+            self.bspline_basis.get_basis_functions(num_control_points)
+            self.boundary_derivatives_set = True
 
     def _get_closest_time_index(self, t: float) -> int:
         """Get the index of the closest time point in the phase time to the given time t."""
