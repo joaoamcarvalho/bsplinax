@@ -84,27 +84,30 @@ class BsplineBasis(abc.ABC):
         num_phase_points: int = 1024,
         **kwargs,
     ):
-        if is_clamped:
-            assert num_control_points > 2 * (degree + 1), (
-                f"For clamped B-splines with boundary conditions (position, velocity, acceleration at both ends), "
-                f"num_control_points > 2*(degree+1) is required to have at least one free control point. "
-                f"Got num_control_points={num_control_points}, degree={degree}, minimum required: {2 * (degree + 1) + 1}."
-            )
-
         self.degree = degree
-        self.num_control_points = num_control_points
         self.is_clamped = is_clamped
-        self.type_bspline = "clamped" if is_clamped else "standard"
+        self.type_bspline = "clamped" if self.is_clamped else "standard"
+        self.num_phase_points = num_phase_points
+        self.get_basis_functions(num_control_points)
+
+    def get_basis_functions(self, num_control_points: int):
+        if self.is_clamped:
+            assert num_control_points >= 2, f"Got num_control_points={num_control_points}, minimum required: 2."
+        self.num_control_points = num_control_points
+
         # u = [u_0, ..., u_m], num_knots_intervals := m
         self.num_knots_intervals = self.num_control_points + self.degree
         self.num_knots = self.num_knots_intervals + 1
-        self.num_phase_points = num_phase_points
 
         # Build knots vector
-        if is_clamped:
+        if self.is_clamped:
+            if self.num_control_points >= self.degree:
+                inner_knots = jnp.linspace(0.0, 1.0, self.num_control_points - self.degree + 1)
+            else:
+                inner_knots = jnp.linspace(0.0, 1.0, 1)
             # For setting boundary conditions, the first and last knot points should be repeated degree+1 times.
             self.knots = jnp.pad(
-                jnp.linspace(0.0, 1.0, self.num_control_points - self.degree + 1),
+                inner_knots,
                 (self.degree, self.degree),
                 mode="edge",
             )
@@ -127,7 +130,7 @@ class BsplineBasis(abc.ABC):
         # automatic differentiation are not well defined. We set them manually.
         # https://github.com/pkicki/cnp-b/blob/dd96d2c2e036613f52d170e6a876e9771b593bff/utils/bspline.py
         # TODO - review this part of the code
-        if is_clamped:
+        if self.is_clamped:
             M = self.num_knots_intervals - 2 * self.degree
 
             # B (last row)
