@@ -220,7 +220,7 @@ class BsplineMPRn(BsplineMP):
         )
         self.control_points = self.control_points.at[:].set(updated)
 
-    def fit_bspline_to_trajectory(
+    def fit_to_trajectory(
         self,
         trajectory: TrajectoryRn,
         q_initial: jnp.ndarray = None,
@@ -463,12 +463,15 @@ class BsplineMPSO3R3(BsplineMP):
         return self.num_dof_rotation + self.num_dof_translation
 
     @override
-    def set_control_points(self, control_points: SE3 = None):
+    def set_control_points(self, control_points: SE3 | jnp.ndarray = None):
         if self.rotation_representation == "log":
             self.control_points = control_points
         elif self.rotation_representation == "6d":
-            control_points_rotation = rotmat_to_rot6d(control_points.rotation().as_matrix())
-            self.control_points = jnp.concatenate([control_points_rotation, control_points.translation()], axis=-1)
+            if isinstance(control_points, jnp.ndarray):
+                self.control_points = control_points
+            else:
+                control_points_rotation = rotmat_to_rot6d(control_points.rotation().as_matrix())
+                self.control_points = jnp.concatenate([control_points_rotation, control_points.translation()], axis=-1)
 
     def set_boundary_conditions(
         self,
@@ -666,6 +669,103 @@ class BsplineMPSO3R3(BsplineMP):
             ddH=d2h_ds2 * r_s**2 + dh_ds * dr_ds * r_s,
             dddH=d3h_ds3 * r_s**3 + 3 * d2h_ds2 * dr_ds * r_s**2 + dh_ds * d2r_ds2 * r_s**2 + dh_ds * dr_ds**2 * r_s,
         )
+
+    def fit_to_trajectory(
+        self,
+        trajectory: TrajectorySE3,
+        H_initial: SE3 = None,
+        H_final: SE3 = None,
+    ) -> jnp.ndarray:
+        """
+        Fit control points to the provided trajectory data while enforcing optional boundary constraints.
+        min_w ||B_data w - p_data||^2
+        s.t. A w = c
+        where:
+        - w: control points to optimize
+        - B_data: basis functions evaluated at data points (positions, velocities, accelerations)
+        - p_data: trajectory data (positions, velocities, accelerations)
+        - A: basis functions evaluated at boundary points
+        - c: boundary constraint values (positions, velocities, accelerations) in phase space
+
+        We solve this using a constrained least squares approach with the method of null space projection.
+        """
+        data_rows = []
+        data_rhs = []
+
+        if trajectory.H is not None:
+            data_rows.append(self.bspline_basis.B)
+            if self.rotation_representation == "log":
+                h_data = jnp.concatenate([trajectory.H.rotation().log(), trajectory.H.translation()], axis=-1)
+            elif self.rotation_representation == "6d":
+                h_data = jnp.concatenate(
+                    [rotmat_to_rot6d(trajectory.H.rotation().as_matrix()), trajectory.H.translation()], axis=-1
+                )
+            data_rhs.append(h_data)
+
+        if not data_rows:
+            raise ValueError("trajectory.H must be provided.")
+
+        B_data = jnp.concatenate(data_rows, axis=0)
+        p_data = jnp.concatenate(data_rhs, axis=0)
+
+        constraint_rows = []
+        constraint_targets = []
+
+        # Constraints are defined in phase space
+        def add_constraint(row, target):
+            constraint_rows.append(row)
+            constraint_targets.append(target)
+
+        if H_initial is not None:
+            h_initial = None
+            if self.rotation_representation == "log":
+                h_initial = jnp.concatenate([H_initial.rotation().log(), H_initial.translation()], axis=-1)
+            elif self.rotation_representation == "6d":
+                h_initial = jnp.concatenate(
+                    [rotmat_to_rot6d(H_initial.rotation().as_matrix()), H_initial.translation()], axis=-1
+                )
+            add_constraint(self.bspline_basis.B[0], h_initial)
+        if H_final is not None:
+            h_final = None
+            if self.rotation_representation == "log":
+                h_final = jnp.concatenate([H_final.rotation().log(), H_final.translation()], axis=-1)
+            elif self.rotation_representation == "6d":
+                h_final = jnp.concatenate(
+                    [rotmat_to_rot6d(H_final.rotation().as_matrix()), H_final.translation()], axis=-1
+                )
+
+            add_constraint(self.bspline_basis.B[-1], h_final)
+
+        if not constraint_rows:
+            control_points = jnp.linalg.lstsq(B_data, p_data, rcond=None)[0]
+        else:
+            constraint_matrix = jnp.stack(constraint_rows, axis=0)
+            constraint_targets_matrix = jnp.stack(constraint_targets, axis=0)
+            control_points_constraints = jnp.linalg.lstsq(constraint_matrix, constraint_targets_matrix, rcond=None)[0]
+            residual = p_data - B_data @ control_points_constraints
+            q_full, _ = jnp.linalg.qr(constraint_matrix.T, mode="complete")
+            null_basis = q_full[
+                :, constraint_matrix.shape[-2] :
+            ]  # The columns [rank(A):] of Q form the null space of the constraint_matrix A
+            if null_basis.shape[-1] == 0:
+                control_points = control_points_constraints
+            else:
+                correction = jnp.linalg.lstsq(B_data @ null_basis, residual, rcond=None)[0]
+                control_points = control_points_constraints + null_basis @ correction
+
+        if self.rotation_representation == "log":
+            # Validate updated rotations
+            validate_rotation_singularities(control_points[..., :3])
+
+            # Reconstruct batched SE3 objects
+            control_points = SE3.from_rotation_and_translation(
+                rotation=SO3.exp(control_points[..., :3]), translation=control_points[..., 3:]
+            )
+        elif self.rotation_representation == "6d":
+            pass  # control_points are already in the correct format
+
+        self.set_control_points(control_points)
+        return control_points
 
 
 if __name__ == "__main__":

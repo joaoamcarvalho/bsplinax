@@ -60,7 +60,7 @@ def make_noisy_pointing_rotations(
     rot_init: jnp.ndarray | jl.SO3,
     rot_target: jnp.ndarray | jl.SO3,
     n: int = 12,
-    noise_std_rad: float = 0.05,
+    noise_rad: float = 0.05,
 ) -> jl.SO3:
     """
     Returns SO(3) elements that interpolate between `rot_init` and `rot_target`
@@ -71,7 +71,7 @@ def make_noisy_pointing_rotations(
         rot_init: Initial rotation (3x3 matrix or SO3).
         rot_target: Target rotation (3x3 matrix or SO3).
         n: Number of samples (>= 2).
-        noise_std_rad: Standard deviation of isotropic noise (radians).
+        noise_rad: Uniform noise limits (radians).
 
     Returns:
         Batched jl.SO3 of shape (n,) representing noisy interpolation poses.
@@ -92,8 +92,8 @@ def make_noisy_pointing_rotations(
         return R_init @ jl.SO3.exp(t * delta)
 
     base_rots = vmap(interp_so3)(ts)
-    keys = jax.random.split(key, n)
-    noise_rots = vmap(lambda k: jl.SO3.exp(noise_std_rad * jax.random.normal(k, (3,))))(keys)
+    unif_noise = jax.random.uniform(key, shape=(n, 3), minval=-noise_rad, maxval=noise_rad)
+    noise_rots = jl.SO3.exp(unif_noise)
     noisy_rots = vmap(lambda noise_r, base_r: noise_r @ base_r)(noise_rots, base_rots)
     return noisy_rots
 
@@ -155,7 +155,7 @@ if __name__ == "__main__":
     rot_target_v = jnp.array([0.0, 0.0, 5 / 6 * jnp.pi])
     rot_target = jl.SO3.exp(rot_target_v)
     control_point_rot = make_noisy_pointing_rotations(
-        key, rot_init=rot_init, rot_target=rot_target, n=bmp.num_control_points, noise_std_rad=0.1
+        key, rot_init=rot_init, rot_target=rot_target, n=bmp.num_control_points, noise_rad=0.1
     )
     control_points_trans = control_points_trans.at[1:-1].add(
         0.1 * jax.random.normal(key, shape=control_points_trans[1:-1].shape)

@@ -45,7 +45,7 @@ if __name__ == "__main__":
     q_final = traj_data.q[-1]
     dq_dt_initial = traj_data.dq[0]
     dq_dt_final = traj_data.dq[-1]
-    control_points = bmp.fit_bspline_to_trajectory(
+    control_points = bmp.fit_to_trajectory(
         trajectory=traj_data,
         q_initial=q_initial,
         q_final=q_final,
