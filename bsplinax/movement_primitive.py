@@ -67,6 +67,7 @@ class BsplineMP:
             self.phase_time = phase_time_cls(
                 *args, **kwargs, **phase_time_kwargs, num_time_points=self.bspline_basis.num_phase_points
             )
+        self.pad_size = 0
 
     @property
     def degree(self) -> int:
@@ -385,13 +386,18 @@ class BsplineMPRn(BsplineMP):
         c = jnp.stack(rhs, axis=0)
 
         # Compute correction
-        Aw0 = A @ control_points
+        clamped_size = self.pad_size + 1
+        Aw0 = (
+            A[:, clamped_size:-clamped_size] @ control_points[clamped_size:-clamped_size]
+        )  # Exclude clamped control points
         delta = c - Aw0
         # Minimal-norm solution of A * correction = delta
-        correction = jnp.linalg.lstsq(A, delta, rcond=None)[0]
+        correction = jnp.linalg.lstsq(A[:, clamped_size:-clamped_size], delta, rcond=None)[0]
 
         # Update control points
-        control_points_new = control_points + correction
+        control_points_new = control_points.at[clamped_size:-clamped_size].set(
+            control_points[clamped_size:-clamped_size] + correction
+        )
         self.control_points = self.control_points.at[:].set(control_points_new)
 
     def get_trajectory(self, control_points: jnp.ndarray = None, in_phase: bool = False) -> TrajectoryRn:
@@ -563,13 +569,18 @@ class BsplineMPSO3R3(BsplineMP):
         c = jnp.vstack(rhs)
 
         # Compute correction
-        Aw0 = A @ log_rot_trans
+        clamped_size = self.pad_size + 1
+        Aw0 = (
+            A[:, clamped_size:-clamped_size] @ log_rot_trans[clamped_size:-clamped_size]
+        )  # Exclude clamped control points
         delta = c - Aw0
         # Minimal-norm solution of A * correction = delta
-        correction = jnp.linalg.lstsq(A, delta, rcond=None)[0]
+        correction = jnp.linalg.lstsq(A[:, clamped_size:-clamped_size], delta, rcond=None)[0]
 
         # Update control points in so3 x R3
-        log_rot_trans_new = log_rot_trans + correction
+        log_rot_trans_new = log_rot_trans.at[clamped_size:-clamped_size].set(
+            log_rot_trans[clamped_size:-clamped_size] + correction
+        )
 
         # Validate updated rotations
         validate_rotation_singularities(log_rot_trans_new[..., :3])
