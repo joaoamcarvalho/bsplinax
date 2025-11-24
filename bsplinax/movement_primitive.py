@@ -1,3 +1,4 @@
+from typing import override
 import jax
 import jax.numpy as jnp
 from flax import struct
@@ -7,7 +8,7 @@ from bsplinax.phase_time import PhaseTime, PhaseTimeLinear
 
 from jaxlie import SO3, SE3
 
-from bsplinax.utils import validate_rotation_singularities
+from bsplinax.utils import rot6d_to_rotmat, rotmat_to_rot6d, validate_rotation_singularities
 
 
 def maybe_index(x, idx):
@@ -228,7 +229,7 @@ class BsplineMPRn(BsplineMP):
         )
         self.control_points = self.control_points.at[:].set(updated)
 
-    def fit_bspline_to_trajectory(
+    def fit_to_trajectory(
         self,
         trajectory: TrajectoryRn,
         q_initial: jnp.ndarray = None,
@@ -433,9 +434,14 @@ class BsplineMPSO3R3(BsplineMP):
     Control points are stored as batched SE3 objects.
     We assume the SE3 poses are represented in the world frame, as well as the velocities and accelerations.
 
-    Even though the control points are in SE3, the Bspline and the interpolation is defined over a single the tangent space SO3xR3.
-    This tangent space is centered at the identity rotation.
-    Note that this implementation is different from the cumulative Bspline defined in SO3.
+    There are different modes to represent rotations internally (rotation_representation):
+    - "log": logarithm map (3D tangent space)
+        Even though the control points are in SE3, the Bspline and the interpolation is defined over a single the tangent space SO3xR3.
+        This tangent space is centered at the identity rotation.
+        Note that this implementation is different from the cumulative Bspline defined in SO3.
+    - "6d": 6D continuous representation (default)
+        Rotations are mapped to the 6D representation.
+        The Bspline and interpolation is defined over R6xR3.
 
     See the following references for motivations to separate SE3 into SO3xR3:
     - https://journals.sagepub.com/doi/full/10.1177/0278364919839765 (see Fig. 6)
@@ -446,13 +452,21 @@ class BsplineMPSO3R3(BsplineMP):
     def __init__(
         self,
         *args,
+        rotation_representation: str = "log",
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
+        assert rotation_representation in ["log", "6d"], (
+            f"rotation_representation must be 'log' or '6d', but got {rotation_representation}."
+        )
+        self.rotation_representation = rotation_representation
 
     @property
     def num_dof_rotation(self) -> int:
-        return 3  # SO3 rotation tangent space
+        if self.rotation_representation == "log":
+            return 3  # SO3 rotation tangent space
+        elif self.rotation_representation == "6d":
+            return 6  # 6D continuous representation
 
     @property
     def num_dof_translation(self) -> int:
@@ -460,7 +474,18 @@ class BsplineMPSO3R3(BsplineMP):
 
     @property
     def num_dof(self) -> int:
-        return 6  # 3 for rotation (SO3) + 3 for translation
+        return self.num_dof_rotation + self.num_dof_translation
+
+    @override
+    def set_control_points(self, control_points: SE3 | jnp.ndarray = None):
+        if self.rotation_representation == "log":
+            self.control_points = control_points
+        elif self.rotation_representation == "6d":
+            if isinstance(control_points, jnp.ndarray):
+                self.control_points = control_points
+            else:
+                control_points_rotation = rotmat_to_rot6d(control_points.rotation().as_matrix())
+                self.control_points = jnp.concatenate([control_points_rotation, control_points.translation()], axis=-1)
 
     def set_boundary_conditions(
         self,
@@ -477,34 +502,52 @@ class BsplineMPSO3R3(BsplineMP):
         """
         assert self.control_points is not None
 
-        # Set initial and final poses on SE3 control points
-        if H_initial is not None:
-            self.control_points = jax.tree_util.tree_map(
-                lambda cp, hi: cp.at[0].set(hi), self.control_points, H_initial
+        if self.rotation_representation == "log":
+            # Set initial and final poses on SE3 control points
+            if H_initial is not None:
+                self.control_points = jax.tree_util.tree_map(
+                    lambda cp, hi: cp.at[0].set(hi), self.control_points, H_initial
+                )
+            if H_final is not None:
+                self.control_points = jax.tree_util.tree_map(
+                    lambda cp, hf: cp.at[-1].set(hf), self.control_points, H_final
+                )
+
+            # Build in so3 x R3
+            log_rotations = self.control_points.rotation().log()
+            translations = self.control_points.translation()
+
+            # Validate no singularities
+            validate_rotation_singularities(log_rotations)
+
+            log_rot_trans = jnp.concatenate([log_rotations, translations], axis=-1)
+
+            log_rot_trans = self._apply_boundary_derivatives_vector(
+                log_rot_trans, dH_dt_initial, dH_dt_final, d2H_dt2_initial, d2H_dt2_final
             )
-        if H_final is not None:
-            self.control_points = jax.tree_util.tree_map(lambda cp, hf: cp.at[-1].set(hf), self.control_points, H_final)
 
-        # Build in so3 x R3
-        log_rotations = self.control_points.rotation().log()
-        translations = self.control_points.translation()
+            # Validate updated rotations
+            validate_rotation_singularities(log_rot_trans[..., :3])
 
-        # Validate no singularities
-        validate_rotation_singularities(log_rotations)
+            # Reconstruct batched SE3 objects
+            self.control_points = SE3.from_rotation_and_translation(
+                rotation=SO3.exp(log_rot_trans[..., :3]), translation=log_rot_trans[..., 3:]
+            )
+        elif self.rotation_representation == "6d":
+            if H_initial is not None:
+                H_6dr3_initial = jnp.concatenate(
+                    [rotmat_to_rot6d(H_initial.rotation().as_matrix()), H_initial.translation()], axis=-1
+                )
+                self.control_points = self.control_points.at[0].set(H_6dr3_initial)
+            if H_final is not None:
+                H_6dr3_final = jnp.concatenate(
+                    [rotmat_to_rot6d(H_final.rotation().as_matrix()), H_final.translation()], axis=-1
+                )
+                self.control_points = self.control_points.at[-1].set(H_6dr3_final)
 
-        log_rot_trans = jnp.concatenate([log_rotations, translations], axis=-1)
-
-        log_rot_trans = self._apply_boundary_derivatives_vector(
-            log_rot_trans, dH_dt_initial, dH_dt_final, d2H_dt2_initial, d2H_dt2_final
-        )
-
-        # Validate updated rotations
-        validate_rotation_singularities(log_rot_trans[..., :3])
-
-        # Reconstruct batched SE3 objects
-        self.control_points = SE3.from_rotation_and_translation(
-            rotation=SO3.exp(log_rot_trans[..., :3]), translation=log_rot_trans[..., 3:]
-        )
+            self.control_points = self._apply_boundary_derivatives_vector(
+                self.control_points, dH_dt_initial, dH_dt_final, d2H_dt2_initial, d2H_dt2_final
+            )
 
     def set_constraint_at_time(
         self,
@@ -531,14 +574,17 @@ class BsplineMPSO3R3(BsplineMP):
 
         idx = self._get_closest_time_index(t)
 
-        # Convert control points to so3 x R3
-        log_rotations = control_points.rotation().log()
-        translations = control_points.translation()
+        if self.rotation_representation == "log":
+            # Convert control points to so3 x R3
+            log_rotations = control_points.rotation().log()
+            translations = control_points.translation()
 
-        # Validate no singularities
-        validate_rotation_singularities(log_rotations)
+            # Validate no singularities
+            validate_rotation_singularities(log_rotations)
 
-        log_rot_trans = jnp.concatenate([log_rotations, translations], axis=-1)
+            rot_trans = jnp.concatenate([log_rotations, translations], axis=-1)
+        elif self.rotation_representation == "6d":
+            rot_trans = control_points
 
         rows = []
         rhs = []
@@ -546,7 +592,10 @@ class BsplineMPSO3R3(BsplineMP):
         # Pose constraint (in so3 x R3)
         if H is not None:
             rows.append(self.bspline_basis.B[idx])
-            h_constraint = jnp.concatenate([H.rotation().log(), H.translation()], axis=-1)
+            if self.rotation_representation == "log":
+                h_constraint = jnp.concatenate([H.rotation().log(), H.translation()], axis=-1)
+            elif self.rotation_representation == "6d":
+                h_constraint = jnp.concatenate([rotmat_to_rot6d(H.rotation().as_matrix()), H.translation()], axis=-1)
             rhs.append(h_constraint)
 
         # Velocity constraint
@@ -573,6 +622,7 @@ class BsplineMPSO3R3(BsplineMP):
         Aw0 = (
             A[:, clamped_size:-clamped_size] @ log_rot_trans[clamped_size:-clamped_size]
         )  # Exclude clamped control points
+        Aw0 = A @ rot_trans
         delta = c - Aw0
         # Minimal-norm solution of A * correction = delta
         correction = jnp.linalg.lstsq(A[:, clamped_size:-clamped_size], delta, rcond=None)[0]
@@ -581,36 +631,51 @@ class BsplineMPSO3R3(BsplineMP):
         log_rot_trans_new = log_rot_trans.at[clamped_size:-clamped_size].set(
             log_rot_trans[clamped_size:-clamped_size] + correction
         )
+        # Update control points
+        rot_trans_new = rot_trans + correction
 
-        # Validate updated rotations
-        validate_rotation_singularities(log_rot_trans_new[..., :3])
+        if self.rotation_representation == "log":
+            # Validate updated rotations
+            validate_rotation_singularities(rot_trans_new[..., :3])
 
-        # Convert back to SE3
-        self.control_points = SE3.from_rotation_and_translation(
-            rotation=SO3.exp(log_rot_trans_new[..., :3]), translation=log_rot_trans_new[..., 3:]
-        )
+            # Convert back to SE3
+            self.control_points = SE3.from_rotation_and_translation(
+                rotation=SO3.exp(rot_trans_new[..., :3]), translation=rot_trans_new[..., 3:]
+            )
+        elif self.rotation_representation == "6d":
+            self.control_points = self.control_points.at[:].set(rot_trans_new)
 
     def get_trajectory(self, control_points: SE3 = None, in_phase: bool = False) -> TrajectorySE3:
         # The interpolation is done in so3 x R3
         if control_points is None:
             control_points = self.control_points
 
-        log_rotations = self.control_points.rotation().log()
-        translations = self.control_points.translation()
+        if self.rotation_representation == "log":
+            log_rotations = self.control_points.rotation().log()
+            translations = self.control_points.translation()
 
-        # Validate no singularities
-        validate_rotation_singularities(log_rotations)
+            # Validate no singularities
+            validate_rotation_singularities(log_rotations)
 
-        log_rot_trans = jnp.concatenate([log_rotations, translations], axis=-1)
+            rot_trans = jnp.concatenate([log_rotations, translations], axis=-1)
+        elif self.rotation_representation == "6d":
+            rot_trans = control_points
 
-        h = self.bspline_basis.B @ log_rot_trans
-        dh_ds = self.bspline_basis.dB_ds @ log_rot_trans
-        d2h_ds2 = self.bspline_basis.d2B_ds2 @ log_rot_trans
-        d3h_ds3 = self.bspline_basis.d3B_ds3 @ log_rot_trans
+        h = self.bspline_basis.B @ rot_trans
+        dh_ds = self.bspline_basis.dB_ds @ rot_trans
+        d2h_ds2 = self.bspline_basis.d2B_ds2 @ rot_trans
+        d3h_ds3 = self.bspline_basis.d3B_ds3 @ rot_trans
+
+        if self.rotation_representation == "log":
+            rot_mats = SO3.exp(h[..., :3])
+            translations = h[..., 3:]
+        elif self.rotation_representation == "6d":
+            rot_mats = SO3.from_matrix(rot6d_to_rotmat(h[..., :6]))
+            translations = h[..., 6:]
 
         H = SE3.from_rotation_and_translation(
-            rotation=SO3.exp(h[..., :3]),
-            translation=h[..., 3:],
+            rotation=rot_mats,
+            translation=translations,
         )
 
         if in_phase:
@@ -626,6 +691,103 @@ class BsplineMPSO3R3(BsplineMP):
             ddH=d2h_ds2 * r_s**2 + dh_ds * dr_ds * r_s,
             dddH=d3h_ds3 * r_s**3 + 3 * d2h_ds2 * dr_ds * r_s**2 + dh_ds * d2r_ds2 * r_s**2 + dh_ds * dr_ds**2 * r_s,
         )
+
+    def fit_to_trajectory(
+        self,
+        trajectory: TrajectorySE3,
+        H_initial: SE3 = None,
+        H_final: SE3 = None,
+    ) -> jnp.ndarray:
+        """
+        Fit control points to the provided trajectory data while enforcing optional boundary constraints.
+        min_w ||B_data w - p_data||^2
+        s.t. A w = c
+        where:
+        - w: control points to optimize
+        - B_data: basis functions evaluated at data points (positions, velocities, accelerations)
+        - p_data: trajectory data (positions, velocities, accelerations)
+        - A: basis functions evaluated at boundary points
+        - c: boundary constraint values (positions, velocities, accelerations) in phase space
+
+        We solve this using a constrained least squares approach with the method of null space projection.
+        """
+        data_rows = []
+        data_rhs = []
+
+        if trajectory.H is not None:
+            data_rows.append(self.bspline_basis.B)
+            if self.rotation_representation == "log":
+                h_data = jnp.concatenate([trajectory.H.rotation().log(), trajectory.H.translation()], axis=-1)
+            elif self.rotation_representation == "6d":
+                h_data = jnp.concatenate(
+                    [rotmat_to_rot6d(trajectory.H.rotation().as_matrix()), trajectory.H.translation()], axis=-1
+                )
+            data_rhs.append(h_data)
+
+        if not data_rows:
+            raise ValueError("trajectory.H must be provided.")
+
+        B_data = jnp.concatenate(data_rows, axis=0)
+        p_data = jnp.concatenate(data_rhs, axis=0)
+
+        constraint_rows = []
+        constraint_targets = []
+
+        # Constraints are defined in phase space
+        def add_constraint(row, target):
+            constraint_rows.append(row)
+            constraint_targets.append(target)
+
+        if H_initial is not None:
+            h_initial = None
+            if self.rotation_representation == "log":
+                h_initial = jnp.concatenate([H_initial.rotation().log(), H_initial.translation()], axis=-1)
+            elif self.rotation_representation == "6d":
+                h_initial = jnp.concatenate(
+                    [rotmat_to_rot6d(H_initial.rotation().as_matrix()), H_initial.translation()], axis=-1
+                )
+            add_constraint(self.bspline_basis.B[0], h_initial)
+        if H_final is not None:
+            h_final = None
+            if self.rotation_representation == "log":
+                h_final = jnp.concatenate([H_final.rotation().log(), H_final.translation()], axis=-1)
+            elif self.rotation_representation == "6d":
+                h_final = jnp.concatenate(
+                    [rotmat_to_rot6d(H_final.rotation().as_matrix()), H_final.translation()], axis=-1
+                )
+
+            add_constraint(self.bspline_basis.B[-1], h_final)
+
+        if not constraint_rows:
+            control_points = jnp.linalg.lstsq(B_data, p_data, rcond=None)[0]
+        else:
+            constraint_matrix = jnp.stack(constraint_rows, axis=0)
+            constraint_targets_matrix = jnp.stack(constraint_targets, axis=0)
+            control_points_constraints = jnp.linalg.lstsq(constraint_matrix, constraint_targets_matrix, rcond=None)[0]
+            residual = p_data - B_data @ control_points_constraints
+            q_full, _ = jnp.linalg.qr(constraint_matrix.T, mode="complete")
+            null_basis = q_full[
+                :, constraint_matrix.shape[-2] :
+            ]  # The columns [rank(A):] of Q form the null space of the constraint_matrix A
+            if null_basis.shape[-1] == 0:
+                control_points = control_points_constraints
+            else:
+                correction = jnp.linalg.lstsq(B_data @ null_basis, residual, rcond=None)[0]
+                control_points = control_points_constraints + null_basis @ correction
+
+        if self.rotation_representation == "log":
+            # Validate updated rotations
+            validate_rotation_singularities(control_points[..., :3])
+
+            # Reconstruct batched SE3 objects
+            control_points = SE3.from_rotation_and_translation(
+                rotation=SO3.exp(control_points[..., :3]), translation=control_points[..., 3:]
+            )
+        elif self.rotation_representation == "6d":
+            pass  # control_points are already in the correct format
+
+        self.set_control_points(control_points)
+        return control_points
 
 
 if __name__ == "__main__":

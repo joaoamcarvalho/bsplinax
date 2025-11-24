@@ -1,3 +1,4 @@
+import jax
 import jax.numpy as jnp
 
 
@@ -10,3 +11,48 @@ def validate_rotation_singularities(log_rotations: jnp.ndarray, safety_margin_ra
             f"Rotation too far from base frame: max norm = {max_norm:.3f} rad "
             f"(singularity at π ≈ 3.14 rad). Consider using a different base rotation."
         )
+
+
+def rotmat_to_rot6d(R):
+    """
+    Converts a 3x3 rotation matrix to a 6D continuous representation.
+    """
+    # R is a jax.numpy array of shape (..., 3, 3)
+    c1 = R[..., :, 0]
+    c2 = R[..., :, 1]
+    r6d = jnp.concatenate([c1, c2], axis=-1)
+    return r6d
+
+
+@jax.jit
+def rot6d_to_rotmat(r6d: jnp.ndarray) -> jnp.ndarray:
+    """
+    Converts a 6D continuous representation to a 3x3 rotation matrix
+    using the Gram-Schmidt process with numerical stability.
+    """
+    # Define a small epsilon locally within the function
+    EPS = 1e-6
+
+    # r6d is a jax.numpy array of shape (..., 6)
+    a1 = r6d[..., :3]
+    a2 = r6d[..., 3:]
+
+    # Normalize the first vector, adding EPS for stability
+    norm1 = jnp.linalg.norm(a1, axis=-1, keepdims=True)
+    b1 = a1 / (norm1 + EPS)
+
+    # Orthogonalize the second vector
+    # dot product of a2 and b1
+    dot_prod = jnp.sum(a2 * b1, axis=-1, keepdims=True)
+    b2 = a2 - dot_prod * b1
+
+    # Normalize the orthogonalized second vector, adding EPS for stability
+    norm2 = jnp.linalg.norm(b2, axis=-1, keepdims=True)
+    b2 = b2 / (norm2 + EPS)
+
+    # Compute the third vector as the cross product of the first two
+    b3 = jnp.cross(b1, b2, axis=-1)
+
+    # Stack the vectors into a 3x3 rotation matrix
+    R = jnp.stack([b1, b2, b3], axis=-1)  # Shape (..., 3, 3)
+    return R
