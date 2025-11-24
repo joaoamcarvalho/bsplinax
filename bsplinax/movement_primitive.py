@@ -70,6 +70,8 @@ class BsplineMP:
             )
         self.pad_size = 0
 
+        self.boundary_derivatives_set = False
+
     @property
     def degree(self) -> int:
         return self.bspline_basis.degree
@@ -486,6 +488,8 @@ class BsplineMPSO3R3(BsplineMP):
             else:
                 control_points_rotation = rotmat_to_rot6d(control_points.rotation().as_matrix())
                 self.control_points = jnp.concatenate([control_points_rotation, control_points.translation()], axis=-1)
+
+        self.boundary_derivatives_set = False
 
     def set_boundary_conditions(
         self,
