@@ -48,6 +48,45 @@ class TrajectorySE3:
         )
 
 
+def create_trajectory_se3(positions: jnp.ndarray, euler_angles: jnp.ndarray) -> TrajectorySE3:
+    """
+    Helper to create a TrajectorySE3 from positions and Euler angles (roll, pitch, yaw).
+
+    Args:
+        positions: (N, 3) array of positions (x, y, z).
+        euler_angles: (N, 3) array of Euler angles (roll, pitch, yaw) in radians.
+
+    Returns:
+        TrajectorySE3 with batched SE3 poses.
+    """
+    # Ensure inputs are JAX arrays
+    positions = jnp.asarray(positions)
+    euler_angles = jnp.asarray(euler_angles)
+
+    # Create batched SO3 from Euler angles
+    # jaxlie.SO3.from_rpy_radians supports broadcasting/batching if inputs are arrays
+    rotations = SO3.from_rpy_radians(roll=euler_angles[..., 0], pitch=euler_angles[..., 1], yaw=euler_angles[..., 2])
+
+    # Create batched SE3
+    poses = SE3.from_rotation_and_translation(rotation=rotations, translation=positions)
+
+    return TrajectorySE3(H=poses)
+
+
+def create_trajectory_rn(positions: jnp.ndarray) -> TrajectoryRn:
+    """
+    Helper to create a TrajectoryRn from positions.
+
+    Args:
+        positions: (N, D) array of positions.
+
+    Returns:
+        TrajectoryRn.
+    """
+    positions = jnp.asarray(positions)
+    return TrajectoryRn(q=positions)
+
+
 class BsplineMP:
     """Base class for B-spline movement primitives."""
 
@@ -337,6 +376,120 @@ class BsplineMPRn(BsplineMP):
         self.set_control_points(control_points)
         return control_points
 
+    def fit(
+        self,
+        trajectory: TrajectoryRn,
+        adaptive: bool = False,
+        max_num_control_points: int = 20,
+        mse_threshold: float = 1e-4,
+        use_velocity: bool = False,
+        q_initial: jnp.ndarray = None,
+        q_final: jnp.ndarray = None,
+        dq_dt_initial: jnp.ndarray = None,
+        dq_dt_final: jnp.ndarray = None,
+        d2q_dt2_initial: jnp.ndarray = None,
+        d2q_dt2_final: jnp.ndarray = None,
+    ) -> jnp.ndarray:
+        """
+        Fit control points to the provided trajectory.
+
+        Args:
+            trajectory: Target trajectory.
+            adaptive: If True, finds the minimum number of control points (up to max_num_control_points)
+                      that satisfies the mse_threshold.
+            max_num_control_points: Maximum number of control points to try in adaptive mode.
+            mse_threshold: MSE threshold for adaptive mode.
+            use_velocity: If True, uses velocity data from trajectory for fitting.
+            q_initial: Initial position constraint.
+            q_final: Final position constraint.
+            dq_dt_initial: Initial velocity constraint.
+            dq_dt_final: Final velocity constraint.
+            d2q_dt2_initial: Initial acceleration constraint.
+            d2q_dt2_final: Final acceleration constraint.
+
+        Returns:
+            Fitted control points.
+        """
+        # Prepare trajectory subset based on use_velocity
+        traj_to_fit = trajectory
+        if not use_velocity:
+            traj_to_fit = TrajectoryRn(q=trajectory.q, dq=None, ddq=None)
+
+        if not adaptive:
+            return self.fit_to_trajectory(
+                traj_to_fit,
+                q_initial,
+                q_final,
+                dq_dt_initial,
+                dq_dt_final,
+                d2q_dt2_initial,
+                d2q_dt2_final,
+            )
+
+        # Adaptive mode
+        best_cps = None
+        best_n = self.num_control_points
+        min_mse = float("inf")
+
+        # Start from degree + 1
+        start_n = self.degree + 1
+        original_degree = self.degree
+        original_num_phase = self.bspline_basis.num_phase_points
+
+        for n in range(start_n, max_num_control_points + 1):
+            # Update basis
+            self.bspline_basis = BsplineBasisClamped(
+                degree=original_degree,
+                num_control_points=n,
+                num_phase_points=original_num_phase,
+            )
+
+            # Reset control points (shape changes)
+            self.control_points = None
+            self.boundary_derivatives_set = False
+
+            # Fit
+            try:
+                cps = self.fit_to_trajectory(
+                    traj_to_fit,
+                    q_initial,
+                    q_final,
+                    dq_dt_initial,
+                    dq_dt_final,
+                    d2q_dt2_initial,
+                    d2q_dt2_final,
+                )
+            except Exception:
+                continue
+
+            # Evaluate
+            traj_pred = self.get_trajectory()
+
+            # Compute MSE (Position only)
+            if trajectory.q is not None:
+                mse = jnp.mean((trajectory.q - traj_pred.q) ** 2)
+            else:
+                mse = float("inf")
+
+            if mse < min_mse:
+                min_mse = mse
+                best_cps = cps
+                best_n = n
+
+            if mse < mse_threshold:
+                break
+
+        # Ensure we end up with the best configuration
+        if self.num_control_points != best_n:
+            self.bspline_basis = BsplineBasisClamped(
+                degree=original_degree,
+                num_control_points=best_n,
+                num_phase_points=original_num_phase,
+            )
+            self.set_control_points(best_cps)
+
+        return self.control_points
+
     def set_constraint_at_time(
         self,
         t: float,
@@ -622,6 +775,7 @@ class BsplineMPSO3R3(BsplineMP):
         c = jnp.vstack(rhs)
 
         # Compute correction
+        log_rot_trans = jnp.concatenate([log_rotations, translations], axis=-1)
         clamped_size = self.pad_size + 1
         Aw0 = (
             A[:, clamped_size:-clamped_size] @ log_rot_trans[clamped_size:-clamped_size]
@@ -632,9 +786,9 @@ class BsplineMPSO3R3(BsplineMP):
         correction = jnp.linalg.lstsq(A[:, clamped_size:-clamped_size], delta, rcond=None)[0]
 
         # Update control points in so3 x R3
-        log_rot_trans_new = log_rot_trans.at[clamped_size:-clamped_size].set(
-            log_rot_trans[clamped_size:-clamped_size] + correction
-        )
+        # log_rot_trans_new = log_rot_trans.at[clamped_size:-clamped_size].set(
+        #     log_rot_trans[clamped_size:-clamped_size] + correction
+        # )
         # Update control points
         rot_trans_new = rot_trans + correction
 
@@ -792,6 +946,124 @@ class BsplineMPSO3R3(BsplineMP):
 
         self.set_control_points(control_points)
         return control_points
+
+    def fit(
+        self,
+        trajectory: TrajectorySE3,
+        adaptive: bool = False,
+        max_num_control_points: int = 20,
+        mse_threshold: float = 1e-4,
+        use_velocity: bool = False,
+        H_initial: SE3 = None,
+        H_final: SE3 = None,
+        dH_dt_initial: jnp.ndarray = None,
+        dH_dt_final: jnp.ndarray = None,
+        d2H_dt2_initial: jnp.ndarray = None,
+        d2H_dt2_final: jnp.ndarray = None,
+    ) -> jnp.ndarray:
+        """
+        Fit control points to the provided trajectory.
+
+        Args:
+            trajectory: Target trajectory.
+            adaptive: If True, finds the minimum number of control points (up to max_num_control_points)
+                      that satisfies the mse_threshold.
+            max_num_control_points: Maximum number of control points to try in adaptive mode.
+            mse_threshold: MSE threshold for adaptive mode.
+            use_velocity: If True, uses velocity data from trajectory for fitting.
+            H_initial: Initial pose constraint.
+            H_final: Final pose constraint.
+            dH_dt_initial: Initial velocity constraint.
+            dH_dt_final: Final velocity constraint.
+            d2H_dt2_initial: Initial acceleration constraint.
+            d2H_dt2_final: Final acceleration constraint.
+
+        Returns:
+            Fitted control points.
+        """
+        # Prepare trajectory subset based on use_velocity
+        traj_to_fit = trajectory
+        if not use_velocity:
+            traj_to_fit = TrajectorySE3(H=trajectory.H, dH=None, ddH=None, dddH=None)
+
+        if not adaptive:
+            return self.fit_to_trajectory(
+                traj_to_fit,
+                H_initial,
+                H_final,
+                dH_dt_initial,
+                dH_dt_final,
+                d2H_dt2_initial,
+                d2H_dt2_final,
+            )
+
+        # Adaptive mode
+        best_cps = None
+        best_n = self.num_control_points
+        min_mse = float("inf")
+
+        # Start from degree + 1
+        start_n = self.degree + 1
+        original_degree = self.degree
+        original_num_phase = self.bspline_basis.num_phase_points
+
+        for n in range(start_n, max_num_control_points + 1):
+            # Update basis
+            self.bspline_basis = BsplineBasisClamped(
+                degree=original_degree,
+                num_control_points=n,
+                num_phase_points=original_num_phase,
+            )
+
+            # Reset control points (shape changes)
+            self.control_points = None
+            self.boundary_derivatives_set = False
+
+            # Fit
+            try:
+                cps = self.fit_to_trajectory(
+                    traj_to_fit,
+                    H_initial,
+                    H_final,
+                    dH_dt_initial,
+                    dH_dt_final,
+                    d2H_dt2_initial,
+                    d2H_dt2_final,
+                )
+            except Exception:
+                continue
+
+            # Evaluate
+            traj_pred = self.get_trajectory()
+
+            # Compute MSE
+            if trajectory.H is not None:
+                mse_trans = jnp.mean((trajectory.H.translation() - traj_pred.H.translation()) ** 2)
+                # Rotation error (geodesic distance squared)
+                rel_rot = trajectory.H.rotation().inverse().multiply(traj_pred.H.rotation())
+                mse_rot = jnp.mean(rel_rot.log() ** 2)
+                mse = mse_trans + mse_rot
+            else:
+                mse = float("inf")
+
+            if mse < min_mse:
+                min_mse = mse
+                best_cps = cps
+                best_n = n
+
+            if mse < mse_threshold:
+                break
+
+        # Ensure we end up with the best configuration
+        if self.num_control_points != best_n:
+            self.bspline_basis = BsplineBasisClamped(
+                degree=original_degree,
+                num_control_points=best_n,
+                num_phase_points=original_num_phase,
+            )
+            self.set_control_points(best_cps)
+
+        return self.control_points
 
 
 if __name__ == "__main__":
