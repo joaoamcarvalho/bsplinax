@@ -3,6 +3,7 @@ import jax.numpy as jnp
 import numpy as np
 import matplotlib.pyplot as plt
 import jaxlie as jl
+from pathlib import Path
 
 from jax import vmap
 
@@ -140,9 +141,11 @@ def plot_rotation_spline_on_sphere(rot_mats: jnp.ndarray, control_rot_mats: jnp.
 
 
 if __name__ == "__main__":
+    save_path = Path("~/results/bsplinax").expanduser()
+    save_path.parent.mkdir(parents=True, exist_ok=True)
     bmp = BsplineMPSO3R3(
-        degree=5,
-        num_control_points=14,
+        degree=3,
+        num_control_points=4,
         num_phase_points=512,
         total_duration=3.0,
         phase_time_cls=PhaseTimeLinear,
@@ -155,10 +158,10 @@ if __name__ == "__main__":
     rot_target_v = jnp.array([0.0, 0.0, 5 / 6 * jnp.pi])
     rot_target = jl.SO3.exp(rot_target_v)
     control_point_rot = make_noisy_pointing_rotations(
-        key, rot_init=rot_init, rot_target=rot_target, n=bmp.num_control_points, noise_rad=0.1
+        key, rot_init=rot_init, rot_target=rot_target, n=bmp.num_control_points, noise_rad=0.4
     )
     control_points_trans = control_points_trans.at[1:-1].add(
-        0.1 * jax.random.normal(key, shape=control_points_trans[1:-1].shape)
+        0.4 * jax.random.normal(key, shape=control_points_trans[1:-1].shape)
     )
     control_points = jl.SE3.from_rotation_and_translation(rotation=control_point_rot, translation=control_points_trans)
     bmp.set_control_points(control_points)
@@ -185,12 +188,12 @@ if __name__ == "__main__":
     )
     dH_dt_des = jnp.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     d2H_dt2_des = jnp.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
-    bmp.set_constraint_at_time(
-        t_des,
-        H=H_des,
-        # dH_dt=dH_dt_des,
-        # d2H_dt2=d2H_dt2_des
-    )
+    # bmp.set_constraint_at_time(
+    #     t_des,
+    #     H=H_des,
+    #     # dH_dt=dH_dt_des,
+    #     # d2H_dt2=d2H_dt2_des
+    # )
 
     SE3_traj = bmp.get_trajectory()
     H_trans_initial = SE3_traj.H.translation()[0]
@@ -258,15 +261,20 @@ if __name__ == "__main__":
         normalize=False,
         arrow_length_ratio=head_ratio,
     )
-    ax.legend()
     ax.set_xlabel("x")
     ax.set_ylabel("y")
     ax.set_zlabel("z")
     fig.tight_layout()
+    # Save the 3D SE3 path figure as PNG (ensure directory exists and expand ~)
+    file_name = save_path / "bspline_SE3_path.png"
+    fig.savefig(file_name, dpi=300, bbox_inches="tight")
+    # fig.savefig("~/results/bsplinax/bspline_SE3_path.png", dpi=300, bbox_inches="tight")
 
     fig_rot = plt.figure(figsize=(6, 6))
     ax_rot = fig_rot.add_subplot(111, projection="3d")
     plot_rotation_spline_on_sphere(SE3_traj.H.rotation().as_matrix(), control_point_rot_mats, ax=ax_rot)
+    file_name = save_path / "bspline_SO3_path.png"
+    fig_rot.savefig(file_name, dpi=300, bbox_inches="tight")
 
     ## Translation plots
     # Plot trajectories in phase space
@@ -314,6 +322,8 @@ if __name__ == "__main__":
     for i in range(linear_dim):
         axs[i, 0].set_ylabel(f"d_{i}")
     fig.tight_layout()
+    file_name = save_path / "bspline_time_path.png"
+    fig.savefig(file_name, dpi=300, bbox_inches="tight")
 
     ## Rotation plots
     # Plot trajectories in phase space
@@ -365,5 +375,7 @@ if __name__ == "__main__":
     for i in range(linear_dim + 1):
         axs[i, 0].set_ylabel(f"d_{i}")
     fig.tight_layout()
+    file_name = save_path / "bspline_time_rot.png"
+    fig.savefig(file_name, dpi=300, bbox_inches="tight")
 
     plt.show()
