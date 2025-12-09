@@ -5,7 +5,7 @@ from typing import Optional
 import torch
 
 from bsplinax.bspline import BsplineBasisClamped
-from bsplinax.phase_time import PhaseTime
+from bsplinax.phase_time import PhaseTime, PhaseTimeLinear
 
 
 def maybe_index(x, idx):
@@ -43,14 +43,14 @@ def create_trajectory_rn(positions: torch.tensor) -> TrajectoryRn:
 
 
 class BsplineMP:
-    """Base class for B-spline movement primitives (PyTorch)."""
+    """Base class for B-spline movement primitives."""
 
     def __init__(
         self,
         control_points: Optional[torch.Tensor] = None,
         phase_time: Optional["PhaseTime"] = None,
-        phase_time_cls: type["PhaseTime"] = None,
-        phase_time_kwargs: Optional[dict] = None,
+        phase_time_cls: type["PhaseTime"] = PhaseTimeLinear,
+        phase_time_kwargs: Optional[dict] = {},
         *args,
         **kwargs,
     ):
@@ -99,6 +99,13 @@ class BsplineMP:
                 back_pad = tail.repeat_interleave(self.pad_size, dim=0)
                 middle = cp[1:-1]
                 return torch.cat([head, front_pad, middle, back_pad, tail], dim=0)
+
+            # if isinstance(self.control_points, SE3):
+            #     self.control_points = jax.tree_util.tree_map(pad_array, self.control_points)
+            #     num_control_points = self.control_points.translation().shape[0]
+            # else:
+            #   self.control_points = pad_array(self.control_points)
+            #   num_control_points = self.control_points.shape[0]
 
             self.control_points = pad_array(self.control_points)
             num_control_points = self.control_points.shape[0]
