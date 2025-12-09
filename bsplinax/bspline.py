@@ -91,112 +91,109 @@ class BsplineBasis(abc.ABC):
     partition of unity property, since \sum_{i=0}^{n_b-1} dB_ds_i(s) != 0.
     """
 
-    class BsplineBasis(abc.ABC):
-        def __init__(
-            self,
-            degree: int = 5,
-            num_control_points: int = 16,
-            is_clamped: bool = False,
-            num_phase_points: int = 1024,
-            device: Optional[torch.device] = None,
-            dtype: torch.dtype = torch.float32,
-            **kwargs,
-        ):
-            self.degree = degree
-            self.is_clamped = is_clamped
-            self.type_bspline = "clamped" if is_clamped else "standard"
-            self.num_phase_points = num_phase_points
-            self.device = device or torch.device("cpu")
-            self.dtype = dtype
+    def __init__(
+        self,
+        degree: int = 5,
+        num_control_points: int = 16,
+        is_clamped: bool = False,
+        num_phase_points: int = 1024,
+        device: Optional[torch.device] = None,
+        dtype: torch.dtype = torch.float32,
+        **kwargs,
+    ):
+        self.degree = degree
+        self.is_clamped = is_clamped
+        self.type_bspline = "clamped" if is_clamped else "standard"
+        self.num_phase_points = num_phase_points
+        self.device = device or torch.device("cpu")
+        self.dtype = dtype
 
-            # This is the exact same pattern as your JAX code
-            self.get_basis_functions(num_control_points)
+        # This is the exact same pattern as your JAX code
+        self.get_basis_functions(num_control_points)
 
-        def get_basis_functions(self, num_control_points: int):
-            if self.is_clamped:
-                assert num_control_points >= 2
+    def get_basis_functions(self, num_control_points: int):
+        if self.is_clamped:
+            assert num_control_points >= 2
 
-            self.num_control_points = num_control_points
-            self.num_knots_intervals = num_control_points + self.degree
-            self.num_knots = self.num_knots_intervals + 1
+        self.num_control_points = num_control_points
+        self.num_knots_intervals = num_control_points + self.degree
+        self.num_knots = self.num_knots_intervals + 1
 
-            if self.is_clamped:
-                # same as JAX logic
-                if num_control_points >= self.degree:
-                    inner = torch.linspace(
-                        0, 1, num_control_points - self.degree + 1, device=self.device, dtype=self.dtype
-                    )
-                else:
-                    inner = torch.linspace(0, 1, 1, device=self.device, dtype=self.dtype)
-
-                left = inner[0].repeat(self.degree)
-                right = inner[-1].repeat(self.degree)
-                self.knots = torch.cat([left, inner, right])
-
+        if self.is_clamped:
+            # same as JAX logic
+            if num_control_points >= self.degree:
+                inner = torch.linspace(0, 1, num_control_points - self.degree + 1, device=self.device, dtype=self.dtype)
             else:
-                self.knots = torch.linspace(0, 1, self.num_knots, device=self.device, dtype=self.dtype)
+                inner = torch.linspace(0, 1, 1, device=self.device, dtype=self.dtype)
 
-            # Phase evaluation points
-            self.ss = torch.linspace(0, 1, self.num_phase_points, device=self.device, dtype=self.dtype)
+            left = inner[0].repeat(self.degree)
+            right = inner[-1].repeat(self.degree)
+            self.knots = torch.cat([left, inner, right])
 
-            # -------------------------
-            # use partial EXACTLY LIKE JAX
-            # -------------------------
-            f_aux = partial(bspline_basis_at_s, knots=self.knots, degree=self.degree)
+        else:
+            self.knots = torch.linspace(0, 1, self.num_knots, device=self.device, dtype=self.dtype)
 
-            # Evaluate basis for all s
-            self.B = torch.stack([f_aux(s) for s in self.ss], dim=0)
+        # Phase evaluation points
+        self.ss = torch.linspace(0, 1, self.num_phase_points, device=self.device, dtype=self.dtype)
 
-            # -------------------------
-            # Derivatives via autograd
-            # -------------------------
-            def d1f(s):
-                s = s.clone().detach().requires_grad_(True)
-                y = f_aux(s)
-                (grad,) = torch.autograd.grad(y, s, torch.ones_like(y), create_graph=True)
-                return grad
+        # -------------------------
+        # use partial EXACTLY LIKE JAX
+        # -------------------------
+        f_aux = partial(bspline_basis_at_s, knots=self.knots, degree=self.degree)
 
-            def d2f(s):
-                s = s.clone().detach().requires_grad_(True)
-                grad = d1f(s)
-                (grad2,) = torch.autograd.grad(grad, s, torch.ones_like(grad), create_graph=True)
-                return grad2
+        # Evaluate basis for all s
+        self.B = torch.stack([f_aux(s) for s in self.ss], dim=0)
 
-            def d3f(s):
-                s = s.clone().detach().requires_grad_(True)
-                grad2 = d2f(s)
-                (grad3,) = torch.autograd.grad(grad2, s, torch.ones_like(grad2), create_graph=True)
-                return grad3
+        # -------------------------
+        # Derivatives via autograd
+        # -------------------------
+        def d1f(s):
+            s = s.clone().detach().requires_grad_(True)
+            y = f_aux(s)
+            (grad,) = torch.autograd.grad(y, s, torch.ones_like(y), create_graph=True)
+            return grad
 
-            self.dB_ds = torch.stack([d1f(s) for s in self.ss], dim=0)
-            self.d2B_ds2 = torch.stack([d2f(s) for s in self.ss], dim=0)
-            self.d3B_ds3 = torch.stack([d3f(s) for s in self.ss], dim=0)
+        def d2f(s):
+            s = s.clone().detach().requires_grad_(True)
+            grad = d1f(s)
+            (grad2,) = torch.autograd.grad(grad, s, torch.ones_like(grad), create_graph=True)
+            return grad2
 
-            # -------------------------
-            # Boundary fix (same as JAX)
-            # -------------------------
-            if self.is_clamped:
-                M = self.num_knots_intervals - 2 * self.degree
+        def d3f(s):
+            s = s.clone().detach().requires_grad_(True)
+            grad2 = d2f(s)
+            (grad3,) = torch.autograd.grad(grad2, s, torch.ones_like(grad2), create_graph=True)
+            return grad3
 
-                self.B[-1, -1] = 1.0
+        self.dB_ds = torch.stack([d1f(s) for s in self.ss], dim=0)
+        self.d2B_ds2 = torch.stack([d2f(s) for s in self.ss], dim=0)
+        self.d3B_ds3 = torch.stack([d3f(s) for s in self.ss], dim=0)
 
-                if self.degree >= 1:
-                    coeff1 = M * self.degree
-                    self.dB_ds[-1, -2] = -coeff1
-                    self.dB_ds[-1, -1] = +coeff1
+        # -------------------------
+        # Boundary fix (same as JAX)
+        # -------------------------
+        if self.is_clamped:
+            M = self.num_knots_intervals - 2 * self.degree
 
-                if self.degree >= 2:
-                    coeff2 = (M**2) * self.degree * (self.degree - 1)
-                    self.d2B_ds2[-1, -3] = 0.5 * coeff2
-                    self.d2B_ds2[-1, -2] = -1.5 * coeff2
-                    self.d2B_ds2[-1, -1] = +coeff2
+            self.B[-1, -1] = 1.0
 
-                if self.degree >= 3:
-                    coeff3 = (M**3) * self.degree * (self.degree - 2)
-                    self.d3B_ds3[-1, -4] = -1.0 * coeff3
-                    self.d3B_ds3[-1, -3] = +5.5 * coeff3
-                    self.d3B_ds3[-1, -2] = -10.5 * coeff3
-                    self.d3B_ds3[-1, -1] = +6.0 * coeff3
+            if self.degree >= 1:
+                coeff1 = M * self.degree
+                self.dB_ds[-1, -2] = -coeff1
+                self.dB_ds[-1, -1] = +coeff1
+
+            if self.degree >= 2:
+                coeff2 = (M**2) * self.degree * (self.degree - 1)
+                self.d2B_ds2[-1, -3] = 0.5 * coeff2
+                self.d2B_ds2[-1, -2] = -1.5 * coeff2
+                self.d2B_ds2[-1, -1] = +coeff2
+
+            if self.degree >= 3:
+                coeff3 = (M**3) * self.degree * (self.degree - 2)
+                self.d3B_ds3[-1, -4] = -1.0 * coeff3
+                self.d3B_ds3[-1, -3] = +5.5 * coeff3
+                self.d3B_ds3[-1, -2] = -10.5 * coeff3
+                self.d3B_ds3[-1, -1] = +6.0 * coeff3
 
 
 class BsplineBasisClamped(BsplineBasis):
