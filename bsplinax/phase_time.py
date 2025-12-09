@@ -2,11 +2,11 @@ import abc
 from typing import Optional
 
 import torch
+import torch.func as tf
 
 
 def convert_r_to_t(r: torch.Tensor) -> torch.Tensor:
-    """
-    Trapezoidal integration of dt(s) = 1/r(s) * ds, with r(s)=ds/dt(s) and ds = 1/N.
+    """Trapezoidal integration of dt(s) = 1/r(s) * ds, with r(s)=ds/dt(s) and ds = 1/N.
     Produces t[0]=0 and cumulative times at each sample.
     """
     n = r.shape[0]
@@ -59,10 +59,9 @@ class PhaseTime(abc.ABC):
         # r(s)^-1 = dt/ds(s)
         self.r_inv = 1.0 / self.r
 
-        # derivatives wrt s, computed pointwise (like vmap(jacrev(...)) )
-        # dr_ds and d2r_ds2 are torch tensors of same length as ss
-        self.dr_ds = self._compute_first_derivative_over_ss()
-        self.d2r_ds2 = self._compute_second_derivative_over_ss()
+        # derivatives wrt s
+        self.dr_ds = tf.vmap(tf.jacrev(self._r_fn))(self.ss)
+        self.d2r_ds2 = tf.vmap(tf.jacrev(tf.jacrev(self._r_fn)))(self.ss)
 
         # time variable
         self.tt = convert_r_to_t(self.r)
@@ -83,33 +82,6 @@ class PhaseTime(abc.ABC):
     def phi_inv_t(self, t: torch.Tensor) -> torch.Tensor:
         r"""s = \phi^{-1}(t)"""
         raise NotImplementedError
-
-    def _compute_first_derivative_over_ss(self) -> torch.Tensor:
-        """Compute dr/ds at each scalar s in self.ss using autograd (pointwise)."""
-        grads = []
-        for s in self.ss:
-            # s is 0-dim tensor; enable grad
-            s0 = s.clone().detach().to(device=self.device, dtype=self.dtype).requires_grad_(True)
-            y = self._r_fn(s0)  # should be 0-dim tensor
-            # y might be 0-dim; ensure grad_outputs shape matches
-            # autograd.grad returns a tuple; when y scalar, this returns single scalar grad
-            grad = torch.autograd.grad(outputs=y, inputs=s0, grad_outputs=torch.ones_like(y), create_graph=True)[0]
-            grads.append(grad)
-        return torch.stack(grads, dim=0)
-
-    def _compute_second_derivative_over_ss(self) -> torch.Tensor:
-        """Compute d2r/ds2 at each scalar s in self.ss using autograd (pointwise)."""
-        grads2 = []
-        for s in self.ss:
-            s0 = s.clone().detach().to(device=self.device, dtype=self.dtype).requires_grad_(True)
-            y = self._r_fn(s0)
-            dy_ds = torch.autograd.grad(outputs=y, inputs=s0, grad_outputs=torch.ones_like(y), create_graph=True)[0]
-            # second derivative
-            d2y_ds2 = torch.autograd.grad(
-                outputs=dy_ds, inputs=s0, grad_outputs=torch.ones_like(dy_ds), create_graph=True
-            )[0]
-            grads2.append(d2y_ds2)
-        return torch.stack(grads2, dim=0)
 
 
 class PhaseTimeLinear(PhaseTime):
