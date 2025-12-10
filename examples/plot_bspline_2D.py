@@ -1,9 +1,24 @@
 import jax
 import jax.numpy as jnp
+import torch
+import numpy as np
 import matplotlib.pyplot as plt
 
 from bsplinax.movement_primitive import BsplineMPRn
 from bsplinax.phase_time import PhaseTimeLinear
+
+
+# helpers (minimal)
+def to_torch(x):
+    # convert jax/numpy array to torch tensor (float32)
+    return torch.as_tensor(np.asarray(x), dtype=torch.float32)
+
+
+def to_jax(tensor):
+    # convert torch tensor to jax array
+    # ensure tensor is on CPU and converted to numpy first
+    return jnp.array(tensor.detach().cpu().numpy())
+
 
 if __name__ == "__main__":
     bmp = BsplineMPRn(
@@ -13,16 +28,16 @@ if __name__ == "__main__":
     # Add some noise to the inner control points
     key = jax.random.PRNGKey(42)
     control_points = control_points.at[1:-1].add(0.4 * jax.random.normal(key, shape=control_points[1:-1].shape))
-    bmp.set_control_points(control_points)
+    bmp.set_control_points(to_torch(control_points))
     bmp.set_boundary_derivatives_to_zero()
 
     # Set boundary conditions
-    q_initial = control_points[0]
-    q_final = control_points[-1]
-    dq_dt_initial = jnp.array([0.0, 0.2])
-    dq_dt_final = jnp.array([0.1, 0.0])
-    d2q_dt2_initial = jnp.array([0.0, 0.0])
-    d2q_dt2_final = jnp.array([0.0, 1.0])
+    q_initial = to_torch(control_points[0])
+    q_final = to_torch(control_points[-1])
+    dq_dt_initial = to_torch(jnp.array([0.0, 0.2]))
+    dq_dt_final = to_torch(jnp.array([0.1, 0.0]))
+    d2q_dt2_initial = to_torch(jnp.array([0.0, 0.0]))
+    d2q_dt2_final = to_torch(jnp.array([0.0, 1.0]))
     bmp.set_boundary_conditions(
         q_initial=q_initial,
         q_final=q_final,
@@ -34,9 +49,9 @@ if __name__ == "__main__":
 
     # Set a position constraint at time t=total_duration/2
     t_des = bmp.phase_time.total_duration / 2
-    q_des = jnp.array([0.7, 0.6])
-    dq_dt_des = jnp.array([0.1, 0.4])
-    d2q_dt2_des = jnp.array([-1.0, -0.5])
+    q_des = to_torch(jnp.array([0.7, 0.6]))
+    dq_dt_des = to_torch(jnp.array([0.1, 0.4]))
+    d2q_dt2_des = to_torch(jnp.array([-1.0, -0.5]))
     bmp.set_constraint_at_time(t_des, q=q_des, dq_dt=dq_dt_des, d2q_dt2=d2q_dt2_des)
 
     # Compute trajectories
