@@ -3,7 +3,23 @@ import jax.numpy as jnp
 import scipy
 from matplotlib import pyplot as plt
 
+import numpy as np
+import torch  # new
+
 from bsplinax.movement_primitive import BsplineMPRn, TrajectoryRn
+
+
+# helpers (minimal)
+def to_torch(x):
+    # convert jax/numpy array to torch tensor (float32)
+    return torch.as_tensor(np.asarray(x), dtype=torch.float32)
+
+
+def to_jax(tensor):
+    # convert torch tensor to jax array
+    # ensure tensor is on CPU and converted to numpy first
+    return jnp.array(tensor.detach().cpu().numpy())
+
 
 if __name__ == "__main__":
     """
@@ -35,12 +51,15 @@ if __name__ == "__main__":
     vmap_jnp_interp = jax.vmap(lambda col: jnp.interp(ss_interp, ss_raw, col))
     q_t_data = vmap_jnp_interp(q_t_data_raw.T).T
     dq_dt_data = vmap_jnp_interp(dq_dt_data_raw.T).T
-    traj_data = TrajectoryRn(q=q_t_data, dq=dq_dt_data)
+
+    # *** PASS TORCH TENSORS INTO TrajectoryRn (minimal change) ***
+    traj_data = TrajectoryRn(q=to_torch(q_t_data), dq=to_torch(dq_dt_data))
 
     # Fit control points to data (position and velocity) in phase space
     # Note that the velocities were estimated via finite differences, and not measured directly.
     # Therefore, using velocities for fitting is mainly acting as a regularizer to get smoother results.
     bmp = BsplineMPRn(degree=5, num_control_points=20, num_phase_points=num_phase_points, total_duration=total_duration)
+    # q_initial, q_final, dq_dt_initial, dq_dt_final should be torch tensors (they come from traj_data)
     q_initial = traj_data.q[0]
     q_final = traj_data.q[-1]
     dq_dt_initial = traj_data.dq[0]
@@ -53,23 +72,43 @@ if __name__ == "__main__":
         dq_dt_final=dq_dt_final,
     )
 
-    # Reconstruction error
+    # Reconstruction (get_trajectory likely returns tensors inside a TrajectoryRn-like object)
     traj_pred = bmp.get_trajectory()
-    mse_position = jnp.mean((traj_data.q - traj_pred.q) ** 2)
-    mse_velocity = jnp.mean((traj_data.dq - traj_pred.dq) ** 2)
+
+    # Convert needed tensors back to JAX arrays for metrics and plotting
+    q_data_j = to_jax(traj_data.q)
+    dq_data_j = to_jax(traj_data.dq)
+    q_pred_j = to_jax(traj_pred.q)
+    dq_pred_j = to_jax(traj_pred.dq)
+    control_points_j = to_jax(bmp.control_points)
+    # phase time (convert if it's a tensor/array)
+    try:
+        tt = to_jax(bmp.phase_time.tt)
+    except Exception:
+        # fallback if it's already numpy/jax
+        tt = jnp.array(np.asarray(getattr(bmp.phase_time, "tt")))
+
+    mse_position = jnp.mean((q_data_j - q_pred_j) ** 2)
+    mse_velocity = jnp.mean((dq_data_j - dq_pred_j) ** 2)
     print(f"Reconstruction MSE - Position: {mse_position:.6f}, Velocity: {mse_velocity:.6f}")
+
+    # For plotting/quiver initial/final vectors convert those as well
+    q_initial_j = to_jax(q_initial)
+    q_final_j = to_jax(q_final)
+    dq_dt_initial_j = to_jax(dq_dt_initial)
+    dq_dt_final_j = to_jax(dq_dt_final)
 
     # Plot data and fitted B-spline
     # In 2D space
     fig, ax = plt.subplots(figsize=(8, 6))
-    ax.scatter(traj_data.q[:, 0], traj_data.q[:, 1], label="Trajectory", s=1)
-    ax.scatter(bmp.control_points[:, 0], bmp.control_points[:, 1], color="green", label="Control Points")
-    ax.plot(traj_pred.q[:, 0], traj_pred.q[:, 1], color="orange", label="Fitted B-spline")
+    ax.scatter(q_data_j[:, 0], q_data_j[:, 1], label="Trajectory", s=1)
+    ax.scatter(control_points_j[:, 0], control_points_j[:, 1], color="green", label="Control Points")
+    ax.plot(q_pred_j[:, 0], q_pred_j[:, 1], color="orange", label="Fitted B-spline")
     ax.quiver(
-        q_initial[0],
-        q_initial[1],
-        dq_dt_initial[0],
-        dq_dt_initial[1],
+        q_initial_j[0],
+        q_initial_j[1],
+        dq_dt_initial_j[0],
+        dq_dt_initial_j[1],
         color="red",
         label="dq_dt initial desired",
         angles="xy",
@@ -77,10 +116,10 @@ if __name__ == "__main__":
         scale=5,
     )
     ax.quiver(
-        traj_pred.q[0, 0],
-        traj_pred.q[0, 1],
-        traj_pred.dq[0, 0],
-        traj_pred.dq[0, 1],
+        q_pred_j[0, 0],
+        q_pred_j[0, 1],
+        dq_pred_j[0, 0],
+        dq_pred_j[0, 1],
         color="blue",
         label="dq_dt initial",
         angles="xy",
@@ -88,10 +127,10 @@ if __name__ == "__main__":
         scale=5,
     )
     ax.quiver(
-        q_final[0],
-        q_final[1],
-        dq_dt_final[0],
-        dq_dt_final[1],
+        q_final_j[0],
+        q_final_j[1],
+        dq_dt_final_j[0],
+        dq_dt_final_j[1],
         color="red",
         label="dq_dt final desired",
         angles="xy",
@@ -99,10 +138,10 @@ if __name__ == "__main__":
         scale=5,
     )
     ax.quiver(
-        traj_pred.q[-1, 0],
-        traj_pred.q[-1, 1],
-        traj_pred.dq[-1, 0],
-        traj_pred.dq[-1, 1],
+        q_pred_j[-1, 0],
+        q_pred_j[-1, 1],
+        dq_pred_j[-1, 0],
+        dq_pred_j[-1, 1],
         color="blue",
         label="dq_dt final",
         angles="xy",
@@ -115,17 +154,16 @@ if __name__ == "__main__":
     ax.legend()
 
     # In time
-    fig, axs = plt.subplots(figsize=(8, 6), nrows=traj_pred.q.shape[-1], ncols=2)
-    tt = bmp.phase_time.tt
+    fig, axs = plt.subplots(figsize=(8, 6), nrows=q_pred_j.shape[-1], ncols=2)
     for i, ax in enumerate(axs):
-        ax[0].scatter(tt[0], q_initial[i], color="red", s=10, label="initial")
-        ax[0].scatter(tt[-1], q_final[i], color="red", s=10, label="final")
-        ax[0].plot(tt, traj_data.q[:, i], label="data")
-        ax[0].plot(tt, traj_pred.q[:, i], label="prediction")
-        ax[1].scatter(tt[0], dq_dt_initial[i], color="red", s=10, label="initial")
-        ax[1].scatter(tt[-1], dq_dt_final[i], color="red", s=10, label="final")
-        ax[1].plot(tt, traj_data.dq[:, i], label="data")
-        ax[1].plot(tt, traj_pred.dq[:, i], label="prediction")
+        ax[0].scatter(tt[0], q_initial_j[i], color="red", s=10, label="initial")
+        ax[0].scatter(tt[-1], q_final_j[i], color="red", s=10, label="final")
+        ax[0].plot(tt, q_data_j[:, i], label="data")
+        ax[0].plot(tt, q_pred_j[:, i], label="prediction")
+        ax[1].scatter(tt[0], dq_dt_initial_j[i], color="red", s=10, label="initial")
+        ax[1].scatter(tt[-1], dq_dt_final_j[i], color="red", s=10, label="final")
+        ax[1].plot(tt, dq_data_j[:, i], label="data")
+        ax[1].plot(tt, dq_pred_j[:, i], label="prediction")
 
         ax[0].set_ylabel(f"d_{i}")
 
