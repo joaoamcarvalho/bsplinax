@@ -4,7 +4,7 @@ import scipy
 from matplotlib import pyplot as plt
 
 import numpy as np
-import torch  # new
+import torch
 
 from bsplinax.movement_primitive import BsplineMPRn, TrajectoryRn
 
