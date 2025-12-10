@@ -1,5 +1,4 @@
 import torch
-import torch.nn.functional as F
 import numpy as np
 import pytest
 
@@ -21,14 +20,21 @@ def test_bspline_partition_of_unity_param(is_clamped: bool):
     else:
         # pad endpoints with repeated knots for clamped B-spline
         base = torch.linspace(0.0, 1.0, steps=(num_control_points - degree + 1))
-        # F.pad expects (left, right) for 1D; mode='replicate' repeats edge values.
-        knots = F.pad(base, (degree, degree), mode="replicate")
+
+        knots = torch.cat(
+            [
+                torch.full((degree,), base[0]),
+                base,
+                torch.full((degree,), base[-1]),
+            ]
+        )
 
     if not is_clamped:
         # evaluate B-spline basis functions inside valid domain (avoid endpoints)
         ss = torch.linspace(knots[degree].item(), knots[-degree - 1].item(), steps=17)
     else:
-        ss = torch.linspace(0.0, knots[-1].item(), steps=17, endpoint=False)
+        # Remove endpoint ==. JAX equivalent
+        ss = torch.linspace(0.0, knots[-1].item(), steps=17 + 1)[:-1]
 
     for s in ss:
         B_s = bspline_basis_at_s(s, knots, degree)
