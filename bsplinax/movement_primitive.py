@@ -321,18 +321,17 @@ class BsplineMPRn(BsplineMP):
         if not constraint_rows:
             # unconstrained least-squares: minimize ||B_data w - p_data||^2
             # torch.linalg.lstsq returns an object; x solution in .solution in PyTorch 2.x
-            sol = torch.linalg.lstsq(B_data, p_data).solution
+            sol = torch.linalg.lstsq(B_data, p_data, rcond=None, driver="gelsd").solution
             control_points = sol
         else:
             constraint_matrix = torch.stack(constraint_rows, dim=0)  # (k, n_ctrl)
             constraint_targets_matrix = torch.stack(constraint_targets, dim=0)  # (k, dim)
-            # Solve A w = c (least-squares if overdetermined)
-            sol_c = torch.linalg.lstsq(constraint_matrix, constraint_targets_matrix).solution
-            control_points_constraints = sol_c
+            control_points_constraints = torch.linalg.lstsq(
+                constraint_matrix, constraint_targets_matrix, rcond=None, driver="gelsd"
+            ).solution
 
             residual = p_data - B_data @ control_points_constraints
 
-            # Compute complete QR of A^T to get null space basis
             q_full, _ = torch.linalg.qr(constraint_matrix.T, mode="complete")
             null_basis = q_full[
                 :, constraint_matrix.shape[-2] :
@@ -340,13 +339,9 @@ class BsplineMPRn(BsplineMP):
             if null_basis.shape[-1] == 0:
                 control_points = control_points_constraints
             else:
-                # Solve for correction in null space: minimize ||B_data * (null_basis * x) - residual||
-                lhs = B_data @ null_basis
-                # solve least squares
-                correction = torch.linalg.lstsq(lhs, residual).solution
-                control_points = control_points_constraints + null_basis @ correction
+                correction = torch.linalg.lstsq((B_data @ null_basis), residual, rcond=None, driver="gelsd").solution
+                control_points = control_points_constraints + null_basis @ (correction)
 
-        # store control points
         self.set_control_points(control_points)
         return control_points
 
