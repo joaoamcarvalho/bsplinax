@@ -517,7 +517,7 @@ class BsplineMPRn(BsplineMP):
         )  # Exclude clamped control points
         delta = c - Aw0
         # Minimal-norm solution of A * correction = delta
-        correction = torch.linalg.lstsq(A[:, clamped_size:-clamped_size], delta).solution
+        correction = torch.linalg.lstsq(A[:, clamped_size:-clamped_size], delta, driver="gelsd").solution
 
         # Update control points safely
         cp_new = control_points.clone()
