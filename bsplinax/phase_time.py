@@ -29,6 +29,7 @@ class PhaseTime(abc.ABC):
         num_time_points: int = 248,
         device: Optional[torch.device] = None,
         dtype: torch.dtype = torch.float32,
+        *args,
         **kwargs,
     ):
         """
@@ -36,6 +37,7 @@ class PhaseTime(abc.ABC):
         num_time_points: number of phase/time samples N
         device, dtype: torch device/dtype for tensors
         """
+        super().__init__(*args, **kwargs)
         self.total_duration = float(total_duration)
         self.num_time_points = int(num_time_points)
         self.device = device or torch.device("cpu")
@@ -89,6 +91,9 @@ class PhaseTimeLinear(PhaseTime):
     Phase and time evolving linearly with t = phi(s) = s * T, with T being the total duration.
     """
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+
     def r_fn(self, s: torch.Tensor) -> torch.Tensor:
         # r(s) = ds/dt = 1 / T  (works for scalar or vector s)
         return torch.ones_like(s, device=self.device, dtype=self.dtype) / float(self.total_duration)
@@ -105,7 +110,8 @@ class PhaseTimeParabola(PhaseTime):
     Prevents the velocity and acceleration changing abruptly at the start and end of the trajectory.
     """
 
-    def __init__(self, c1: float = -5.0, c2: float = 1.0, **kwargs):
+    def __init__(self, c1: float = -5.0, c2: float = 1.0, *args, **kwargs):
+        super().__init__(*args, **kwargs)
         assert c1 < 0, "c1 must be less than 0"
         assert 0 < c2 <= 1.0, "c2 must be between 0 and 1"
         self.c1 = float(c1)
