@@ -37,7 +37,7 @@ class PhaseTime(abc.ABC):
         num_time_points: number of phase/time samples N
         device, dtype: torch device/dtype for tensors
         """
-        super().__init__(*args, **kwargs)
+        super().__init__()
         self.total_duration = float(total_duration)
         self.num_time_points = int(num_time_points)
         self.device = device or torch.device("cpu")
