@@ -103,7 +103,6 @@ class BsplineBasis(abc.ABC):
         self.device = device or torch.device("cpu")
         self.dtype = dtype
 
-        # This is the exact same pattern as your JAX code
         self.get_basis_functions(num_control_points)
 
     def get_basis_functions(self, num_control_points: int):
