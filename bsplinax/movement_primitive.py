@@ -33,7 +33,7 @@ def create_trajectory_rn(positions: torch.tensor) -> TrajectoryRn:
     Helper to create a TrajectoryRn from positions.
 
     Args:
-        positions: (N, D) array of positions.
+        positions: (*add_dims, Timesteps, D) array of positions.
 
     Returns:
         TrajectoryRn.
@@ -54,6 +54,14 @@ class BsplineMP:
         *args,
         **kwargs,
     ):
+        """
+        Args:
+            control_points :  Optional (*add_dim, number of control points, degree of freedom)
+            phase_time: Optinal Phase Time object
+            phase_time_cls:  Default cls: PhaseTimeLinear -> will be ignored if phase_time initaliation already provided
+            phase_time_kwargs: kwargs for phase_time_cls
+
+        """
         self.bspline_basis = BsplineBasisClamped(*args, **kwargs)
         self.control_points = control_points
         if phase_time is not None:
@@ -74,8 +82,13 @@ class BsplineMP:
     def num_control_points(self) -> int:
         return self.bspline_basis.num_control_points
 
-    def set_control_points(self, control_points: torch.Tensor = None):
+    def set_control_points(self, control_points: torch.Tensor):
+        """
+        Args:
+          control_points: [*add_dim, number of control points, degree of freedom]
+        """
         self.control_points = control_points
+        self.batch_shape = control_points.shape[:-2]  # Now we expect everything to have this batch shape
         self.boundary_derivatives_set = False
 
     def set_boundary_derivatives_to_zero(self, up_to_order: int = 2):
@@ -92,13 +105,13 @@ class BsplineMP:
             self.pad_size = up_to_order
 
             def pad_array(cp: torch.Tensor) -> torch.Tensor:
-                # cp shape: (num_ctrl, dim) or (num_ctrl,) for scalar dimension
-                head = cp[:1]
-                tail = cp[-1:]
-                front_pad = head.repeat_interleave(self.pad_size, dim=0)
-                back_pad = tail.repeat_interleave(self.pad_size, dim=0)
-                middle = cp[1:-1]
-                return torch.cat([head, front_pad, middle, back_pad, tail], dim=0)
+                # cp shape: (*add_dim, num_ctrl, dim)
+                head = cp[..., :1, :]
+                tail = cp[..., -1:, :]
+                front_pad = head.repeat_interleave(self.pad_size, dim=-2)
+                back_pad = tail.repeat_interleave(self.pad_size, dim=-2)
+                middle = cp[..., 1:-1, :].clone()
+                return torch.cat([head, front_pad, middle, back_pad, tail], dim=-2)
 
             # if isinstance(self.control_points, SE3):
             #     self.control_points = jax.tree_util.tree_map(pad_array, self.control_points)
@@ -108,7 +121,7 @@ class BsplineMP:
             #   num_control_points = self.control_points.shape[0]
 
             self.control_points = pad_array(self.control_points)
-            num_control_points = self.control_points.shape[0]
+            num_control_points = self.control_points.shape[-2]
 
             self.bspline_basis.get_basis_functions(num_control_points)
             self.boundary_derivatives_set = True
@@ -130,22 +143,24 @@ class BsplineMP:
         """
         Enforce boundary velocity and acceleration conditions on vector-valued control points.
 
-        - control_points: [num_ctrl, dim]
-        - vel_*: [dim] in time units
-        - acc_*: [dim] in time units
+        - control_points: [*add_dim, num_ctrl, dof]
+        - vel_*:          [*add_dim, dof] in time units
+        - acc_*:          [*add_dim, dof] in time units
         """
         assert control_points is not None
         dim = control_points.shape[-1]
+        batch_shape = self.batch_shape
+
+        def default_like(x):
+            if x is None:
+                return torch.zeros(batch_shape + (dim,), dtype=control_points.dtype, device=control_points.device)
+            return x
 
         # Defaults to zeros if not provided
-        if vel_initial is None:
-            vel_initial = torch.zeros(dim, device=control_points.device, dtype=control_points.dtype)
-        if vel_final is None:
-            vel_final = torch.zeros(dim, device=control_points.device, dtype=control_points.dtype)
-        if acc_initial is None:
-            acc_initial = torch.zeros(dim, device=control_points.device, dtype=control_points.dtype)
-        if acc_final is None:
-            acc_final = torch.zeros(dim, device=control_points.device, dtype=control_points.dtype)
+        vel_initial = default_like(vel_initial)
+        vel_final = default_like(vel_final)
+        acc_initial = default_like(acc_initial)
+        acc_final = default_like(acc_final)
 
         # Phase/time scalars
         r0 = self.phase_time.r[0]
@@ -173,16 +188,16 @@ class BsplineMP:
         cp = control_points.clone()
 
         # Set first derivative constraints (indices 1 and -2)
-        cp[1] = cp[0] - dp_ds_initial / dB0
-        cp[-2] = cp[-1] - dp_ds_final / dBT
+        cp[..., 1, :] = cp[..., 0, :] - dp_ds_initial / dB0
+        cp[..., -2, :] = cp[..., -1, :] - dp_ds_final / dBT
 
         # Accelerations in phase
         d2p_ds2_initial = (acc_initial - dp_ds_initial * dr0 * r0) / (r0**2)
         d2p_ds2_final = (acc_final - dp_ds_final * drT * rT) / (rT**2)
 
         # Set second derivative constraints (indices 2 and -3)
-        cp[2] = (d2p_ds2_initial - d2B00 * cp[0] - d2B01 * cp[1]) / d2B02
-        cp[-3] = (d2p_ds2_final - d2BTT * cp[-1] - d2BTm1 * cp[-2]) / d2BTm2
+        cp[..., 2, :] = (d2p_ds2_initial - d2B00 * cp[..., 0, :] - d2B01 * cp[..., 1, :]) / d2B02
+        cp[..., -3, :] = (d2p_ds2_final - d2BTT * cp[..., -1, :] - d2BTm1 * cp[..., -2, :]) / d2BTm2
 
         return cp
 
@@ -213,6 +228,10 @@ class BsplineMPRn(BsplineMP):
     ):
         """Sets boundary conditions for the B-spline movement primitive.
         Defaults derivatives to zero if not specified.
+        - q_*:        [*add_dim, dof] in time units
+        - dq_dt_*:    [*add_dim, dof] in time units
+        - d2q_dt2_*:  [*add_dim, dof] in time units
+
         """
         assert self.control_points is not None
 
