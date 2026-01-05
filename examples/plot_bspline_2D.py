@@ -28,16 +28,16 @@ if __name__ == "__main__":
     # Add some noise to the inner control points
     key = jax.random.PRNGKey(42)
     control_points = control_points.at[1:-1].add(0.4 * jax.random.normal(key, shape=control_points[1:-1].shape))
-    bmp.set_control_points(to_torch(control_points))
+    bmp.set_control_points(to_torch(control_points)[None, ...])
     bmp.set_boundary_derivatives_to_zero()
 
     # Set boundary conditions
-    q_initial = to_torch(control_points[0])
-    q_final = to_torch(control_points[-1])
-    dq_dt_initial = to_torch(jnp.array([0.0, 0.2]))
-    dq_dt_final = to_torch(jnp.array([0.1, 0.0]))
-    d2q_dt2_initial = to_torch(jnp.array([0.0, 0.0]))
-    d2q_dt2_final = to_torch(jnp.array([0.0, 1.0]))
+    q_initial = to_torch(control_points[0, :])[None, ...]
+    q_final = to_torch(control_points[-1, :])[None, ...]
+    dq_dt_initial = to_torch(jnp.array([0.0, 0.2]))[None, ...]
+    dq_dt_final = to_torch(jnp.array([0.1, 0.0]))[None, ...]
+    d2q_dt2_initial = to_torch(jnp.array([0.0, 0.0]))[None, ...]
+    d2q_dt2_final = to_torch(jnp.array([0.0, 1.0]))[None, ...]
     bmp.set_boundary_conditions(
         q_initial=q_initial,
         q_final=q_final,
@@ -49,14 +49,37 @@ if __name__ == "__main__":
 
     # Set a position constraint at time t=total_duration/2
     t_des = bmp.phase_time.total_duration / 2
-    q_des = to_torch(jnp.array([0.7, 0.6]))
-    dq_dt_des = to_torch(jnp.array([0.1, 0.4]))
-    d2q_dt2_des = to_torch(jnp.array([-1.0, -0.5]))
+    q_des = to_torch(jnp.array([0.7, 0.6]))[None, ...]
+    dq_dt_des = to_torch(jnp.array([0.1, 0.4]))[None, ...]
+    d2q_dt2_des = to_torch(jnp.array([-1.0, -0.5]))[None, ...]
     bmp.set_constraint_at_time(t_des, q=q_des, dq_dt=dq_dt_des, d2q_dt2=d2q_dt2_des)
 
     # Compute trajectories
     traj_t = bmp.get_trajectory()
     traj_s = bmp.get_trajectory(in_phase=True)
+
+    # remove the additional dummy batch dim
+    bmp.control_points = bmp.control_points.squeeze(0)
+    traj_t.q = traj_t.q.squeeze(0)
+    traj_t.dq = traj_t.dq.squeeze(0)
+    traj_t.ddq = traj_t.ddq.squeeze(0)
+    traj_t.dddq = traj_t.dddq.squeeze(0)
+
+    traj_s.q = traj_s.q.squeeze(0)
+    traj_s.dq = traj_s.dq.squeeze(0)
+    traj_s.ddq = traj_s.ddq.squeeze(0)
+    traj_s.dddq = traj_s.dddq.squeeze(0)
+
+    q_initial = q_initial.squeeze(0)
+    q_final = q_final.squeeze(0)
+    dq_dt_initial = dq_dt_initial.squeeze(0)
+    dq_dt_final = dq_dt_final.squeeze(0)
+    d2q_dt2_initial = d2q_dt2_initial.squeeze(0)
+    d2q_dt2_final = d2q_dt2_final.squeeze(0)
+
+    q_des = q_des.squeeze(0)
+    dq_dt_des = dq_dt_des.squeeze(0)
+    d2q_dt2_des = d2q_dt2_des.squeeze(0)
 
     # Plot trajectories in 2D
     fig, ax = plt.subplots(figsize=(8, 6))
