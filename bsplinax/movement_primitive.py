@@ -89,6 +89,7 @@ class BsplineMP:
         """
         self.control_points = control_points
         self.batch_shape = control_points.shape[:-2]  # Now we expect everything to have this batch shape
+        assert len(self.batch_shape) > 0, f"Expected non-empty batch dimensions, got shape {control_points.shape}"
         self.boundary_derivatives_set = False
 
     def set_boundary_derivatives_to_zero(self, up_to_order: int = 2):
@@ -594,8 +595,9 @@ if __name__ == "__main__":
     # small noise
     control_points = control_points.clone()
     control_points[1:-1] = control_points[1:-1] + 0.025 * torch.randn_like(control_points[1:-1])
+    control_points = control_points[None, ...]  # Now, BsplineMP always expects at least one batch dimension
     bmp.set_control_points(control_points)
     bmp.set_boundary_derivatives_to_zero()
-    bmp.set_boundary_conditions(q_initial=control_points[0], q_final=control_points[-1])
+    bmp.set_boundary_conditions(q_initial=control_points[..., 0, :], q_final=control_points[..., -1, :])
     trajectory = bmp.get_trajectory()
     print("Trajectory q shape:", trajectory.q.shape)
