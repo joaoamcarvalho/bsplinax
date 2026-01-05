@@ -215,6 +215,7 @@ class BsplineMPRn(BsplineMP):
     @property
     def num_dof(self) -> int:
         assert self.control_points is not None
+        # [*add_dim, num_ctrl, dof]
         return self.control_points.shape[-1]
 
     def set_boundary_conditions(
@@ -238,11 +239,11 @@ class BsplineMPRn(BsplineMP):
         # Set initial and final positions
         if q_initial is not None:
             cp = self.control_points.clone()
-            cp[0] = q_initial
+            cp[..., 0, :] = q_initial
             self.control_points = cp
         if q_final is not None:
             cp = self.control_points.clone()
-            cp[-1] = q_final
+            cp[..., -1, :] = q_final
             self.control_points = cp
 
         # Shared helper for velocity and acceleration boundary conditions
@@ -277,6 +278,8 @@ class BsplineMPRn(BsplineMP):
         data_rows = []
         data_rhs = []
 
+        batch_shape = self.batch_shape
+
         if trajectory.q is not None:
             data_rows.append(self.bspline_basis.B)
             data_rhs.append(trajectory.q)
@@ -300,7 +303,8 @@ class BsplineMPRn(BsplineMP):
             raise ValueError("At least one of trajectory.q, trajectory.dq, or trajectory.ddq must be provided.")
 
         B_data = torch.cat(data_rows, dim=0)  # shape (M, n_ctrl)
-        p_data = torch.cat(data_rhs, dim=0)  # shape (M, dim)
+        p_data = torch.cat(data_rhs, dim=0)  # shape (M, *add_dim, dof)
+        p_data = p_data.permute(*torch.arange(1, len(batch_shape) + 1), 0, -1)  # shape (*add_dim, M, dof)
 
         constraint_rows = []
         constraint_targets = []
@@ -341,10 +345,14 @@ class BsplineMPRn(BsplineMP):
             # unconstrained least-squares: minimize ||B_data w - p_data||^2
             # torch.linalg.lstsq returns an object; x solution in .solution in PyTorch 2.x
             sol = torch.linalg.lstsq(B_data, p_data, rcond=None, driver="gelsd").solution
-            control_points = sol
+            control_points = sol  # [*add_dim, n_ctrl, dof]
         else:
-            constraint_matrix = torch.stack(constraint_rows, dim=0)  # (k, n_ctrl)
-            constraint_targets_matrix = torch.stack(constraint_targets, dim=0)  # (k, dim)
+            constraint_matrix = torch.stack(constraint_rows, dim=0)  # (k, n_ctrl) k: constraints
+            constraint_targets_matrix = torch.stack(constraint_targets, dim=0)  # (k, *add_dim, dof)
+            constraint_targets_matrix = constraint_targets_matrix.permute(
+                *torch.arange(1, len(batch_shape) + 1), 0, -1
+            )  # shape (*add_dim, k, dof)
+
             control_points_constraints = torch.linalg.lstsq(
                 constraint_matrix, constraint_targets_matrix, rcond=None, driver="gelsd"
             ).solution
@@ -361,7 +369,7 @@ class BsplineMPRn(BsplineMP):
                 correction = torch.linalg.lstsq((B_data @ null_basis), residual, rcond=None, driver="gelsd").solution
                 control_points = control_points_constraints + null_basis @ (correction)
 
-        self.set_control_points(control_points)
+        self.set_control_points(control_points)  # [*add_dim, n_ctrl, dof]
         return control_points
 
     def fit(
@@ -494,7 +502,7 @@ class BsplineMPRn(BsplineMP):
         s.t. A w = c
         w0: current control points
         A: basis functions evaluated at phase s(t)
-        c: constraint values (position/velocity/acceleration)
+        c: constraint values (position/velocity/acceleration -> [*add_dim, dof])
         """
         if control_points is None:
             control_points = self.control_points
@@ -525,26 +533,35 @@ class BsplineMPRn(BsplineMP):
             )
             rhs.append(d2q_ds2)
 
+        batch_shape = self.batch_shape
         # Basis matrix A and constraints vector c
-        A = torch.stack(rows, dim=0)
-        c = torch.stack(rhs, dim=0)
+        A = torch.stack(rows, dim=0)  # [ k, n_ctrl] k contraints
+        c = torch.stack(rhs, dim=0)  # [k, *add_dim, dof]
+        c = c.permute(*torch.arange(1, len(batch_shape) + 1), 0, -1)  # shape (*add_dim, k, dof)
 
         # Compute correction
         clamped_size = self.pad_size + 1
         Aw0 = (
-            A[:, clamped_size:-clamped_size] @ control_points[clamped_size:-clamped_size]
-        )  # Exclude clamped control points
+            A[:, clamped_size:-clamped_size] @ control_points[..., clamped_size:-clamped_size, :]
+        )  # Exclude clamped control points: shape [*add_dim, k, dof]
         delta = c - Aw0
         # Minimal-norm solution of A * correction = delta
-        correction = torch.linalg.lstsq(A[:, clamped_size:-clamped_size], delta, driver="gelsd").solution
+        correction = torch.linalg.lstsq(
+            A[:, clamped_size:-clamped_size], delta, driver="gelsd"
+        ).solution  # [*add_dim, clamped_n_ctrl, dof]
 
         # Update control points safely
         cp_new = control_points.clone()
-        cp_new[clamped_size:-clamped_size] = cp_new[clamped_size:-clamped_size] + correction
+        cp_new[..., clamped_size:-clamped_size, :] = cp_new[..., clamped_size:-clamped_size, :] + correction
         self.control_points = cp_new
         return self.control_points
 
     def get_trajectory(self, control_points: Optional[torch.Tensor] = None, in_phase: bool = False) -> TrajectoryRn:
+        """
+        Args:
+          control_points : Optional [*add_dim, num of control points, dof]
+          in_phase:  Default is False implies Trajectory is time space
+        """
         if control_points is None:
             control_points = self.control_points
         p = self.bspline_basis.B @ control_points
