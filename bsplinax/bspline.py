@@ -164,7 +164,7 @@ class BsplineBasis(abc.ABC):
                 # TODO - check coefficients...
                 coeff2 = (M**2) * self.degree * (self.degree - 1)
                 self.d2B_ds2[-1, -3] = 1 / 2 * coeff2
-                self.d2B_ds2[-1, -2] = 3 / 2 * coeff2
+                self.d2B_ds2[-1, -2] = -3 / 2 * coeff2
                 self.d2B_ds2[-1, -1] = +coeff2
 
             # d3B_ds3 (last 4 cols): [ -1, +3, -3, +1 ] * d(d-1)(d-2) * M^3
