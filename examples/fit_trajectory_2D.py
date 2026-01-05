@@ -53,17 +53,19 @@ if __name__ == "__main__":
     dq_dt_data = vmap_jnp_interp(dq_dt_data_raw.T).T
 
     # *** PASS TORCH TENSORS INTO TrajectoryRn (minimal change) ***
-    traj_data = TrajectoryRn(q=to_torch(q_t_data), dq=to_torch(dq_dt_data))
+    traj_data = TrajectoryRn(
+        q=to_torch(q_t_data)[None, ...], dq=to_torch(dq_dt_data)[None, ...]
+    )  # None introduces a batch dimension
 
     # Fit control points to data (position and velocity) in phase space
     # Note that the velocities were estimated via finite differences, and not measured directly.
     # Therefore, using velocities for fitting is mainly acting as a regularizer to get smoother results.
     bmp = BsplineMPRn(degree=5, num_control_points=20, num_phase_points=num_phase_points, total_duration=total_duration)
     # q_initial, q_final, dq_dt_initial, dq_dt_final should be torch tensors (they come from traj_data)
-    q_initial = traj_data.q[0]
-    q_final = traj_data.q[-1]
-    dq_dt_initial = traj_data.dq[0]
-    dq_dt_final = traj_data.dq[-1]
+    q_initial = traj_data.q[..., 0, :]
+    q_final = traj_data.q[..., -1, :]
+    dq_dt_initial = traj_data.dq[..., 0, :]
+    dq_dt_final = traj_data.dq[..., -1, :]
     control_points = bmp.fit_to_trajectory(
         trajectory=traj_data,
         q_initial=q_initial,
@@ -76,11 +78,11 @@ if __name__ == "__main__":
     traj_pred = bmp.get_trajectory()
 
     # Convert needed tensors back to JAX arrays for metrics and plotting
-    q_data_j = to_jax(traj_data.q)
-    dq_data_j = to_jax(traj_data.dq)
-    q_pred_j = to_jax(traj_pred.q)
-    dq_pred_j = to_jax(traj_pred.dq)
-    control_points_j = to_jax(bmp.control_points)
+    q_data_j = to_jax(traj_data.q[0])  # get the value from the auxilary batch dim
+    dq_data_j = to_jax(traj_data.dq[0])
+    q_pred_j = to_jax(traj_pred.q[0])
+    dq_pred_j = to_jax(traj_pred.dq[0])
+    control_points_j = to_jax(bmp.control_points[0])
     # phase time (convert if it's a tensor/array)
     try:
         tt = to_jax(bmp.phase_time.tt)
@@ -93,10 +95,10 @@ if __name__ == "__main__":
     print(f"Reconstruction MSE - Position: {mse_position:.6f}, Velocity: {mse_velocity:.6f}")
 
     # For plotting/quiver initial/final vectors convert those as well
-    q_initial_j = to_jax(q_initial)
-    q_final_j = to_jax(q_final)
-    dq_dt_initial_j = to_jax(dq_dt_initial)
-    dq_dt_final_j = to_jax(dq_dt_final)
+    q_initial_j = to_jax(q_initial[0])  # get the value from the auxilary batch dim
+    q_final_j = to_jax(q_final[0])
+    dq_dt_initial_j = to_jax(dq_dt_initial[0])
+    dq_dt_final_j = to_jax(dq_dt_final[0])
 
     # Plot data and fitted B-spline
     # In 2D space
