@@ -73,6 +73,7 @@ class BsplineMP:
         self.pad_size = 0
 
         self.boundary_derivatives_set = False
+        self.batch_shape = None
 
     @property
     def degree(self) -> int:
@@ -279,6 +280,8 @@ class BsplineMPRn(BsplineMP):
         data_rows = []
         data_rhs = []
 
+        if self.batch_shape is None:
+            self.batch_shape = trajectory.q.shape[:-2]  # [*add_dim, timesteps, dof]
         batch_shape = self.batch_shape
 
         if trajectory.q is not None:
@@ -304,8 +307,9 @@ class BsplineMPRn(BsplineMP):
             raise ValueError("At least one of trajectory.q, trajectory.dq, or trajectory.ddq must be provided.")
 
         B_data = torch.cat(data_rows, dim=0)  # shape (M, n_ctrl)
-        p_data = torch.cat(data_rhs, dim=0)  # shape (M, *add_dim, dof)
-        p_data = p_data.permute(*torch.arange(1, len(batch_shape) + 1), 0, -1)  # shape (*add_dim, M, dof)
+        p_data = torch.cat(
+            data_rhs, dim=-2
+        )  # shape (*add_dim, M,  dof) Concatenate along timestep dimension , i.e [*add_dim, timesteps, dof]
 
         constraint_rows = []
         constraint_targets = []
@@ -345,7 +349,9 @@ class BsplineMPRn(BsplineMP):
         if not constraint_rows:
             # unconstrained least-squares: minimize ||B_data w - p_data||^2
             # torch.linalg.lstsq returns an object; x solution in .solution in PyTorch 2.x
-            sol = torch.linalg.lstsq(B_data, p_data, rcond=None, driver="gelsd").solution
+            sol = torch.linalg.lstsq(
+                B_data[(None,) * len(self.batch_shape) + (...,)], p_data, rcond=None, driver="gelsd"
+            ).solution
             control_points = sol  # [*add_dim, n_ctrl, dof]
         else:
             constraint_matrix = torch.stack(constraint_rows, dim=0)  # (k, n_ctrl) k: constraints
@@ -355,7 +361,10 @@ class BsplineMPRn(BsplineMP):
             )  # shape (*add_dim, k, dof)
 
             control_points_constraints = torch.linalg.lstsq(
-                constraint_matrix, constraint_targets_matrix, rcond=None, driver="gelsd"
+                constraint_matrix[(None,) * len(self.batch_shape) + (...,)],
+                constraint_targets_matrix,
+                rcond=None,
+                driver="gelsd",
             ).solution
 
             residual = p_data - B_data @ control_points_constraints
@@ -367,7 +376,12 @@ class BsplineMPRn(BsplineMP):
             if null_basis.shape[-1] == 0:
                 control_points = control_points_constraints
             else:
-                correction = torch.linalg.lstsq((B_data @ null_basis), residual, rcond=None, driver="gelsd").solution
+                correction = torch.linalg.lstsq(
+                    (B_data @ null_basis)[(None,) * len(self.batch_shape) + (...,)],
+                    residual,
+                    rcond=None,
+                    driver="gelsd",
+                ).solution
                 control_points = control_points_constraints + null_basis @ (correction)
 
         self.set_control_points(control_points)  # [*add_dim, n_ctrl, dof]
@@ -548,7 +562,7 @@ class BsplineMPRn(BsplineMP):
         delta = c - Aw0
         # Minimal-norm solution of A * correction = delta
         correction = torch.linalg.lstsq(
-            A[:, clamped_size:-clamped_size], delta, driver="gelsd"
+            (A[:, clamped_size:-clamped_size])[(None,) * len(self.batch_shape) + (...,)], delta, driver="gelsd"
         ).solution  # [*add_dim, clamped_n_ctrl, dof]
 
         # Update control points safely
