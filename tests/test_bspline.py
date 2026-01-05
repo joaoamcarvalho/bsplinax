@@ -54,29 +54,46 @@ def test_phase_time(phase_time_cls: type[PhaseTime]):
 
 def test_bspline_movement_primitive():
     bmp = BsplineMPRn(degree=4, num_control_points=12, num_phase_points=512, total_duration=7.0)
-    # create control points (N, 2)
-    control_points = torch.linspace(0, 1, steps=bmp.num_control_points).unsqueeze(-1).repeat(1, 2)
-    # set RNG seed and add noise
+
+    B = 10
+    N = bmp.num_control_points
+
+    # create control points with batch dim: (B, N, 2)
+    control_points = (
+        torch.linspace(0, 1, steps=N)
+        .unsqueeze(-1)  # (N, 1)
+        .repeat(1, 2)  # (N, 2)
+        .unsqueeze(0)  # (1, N, 2)
+        .expand(B, -1, -1)  # (B, N, 2), no copy
+        .clone()  # clone so we can modify
+    )
+
+    # set RNG seed (reproducible across runs, but different per batch)
     torch.manual_seed(0)
-    noise = 0.025 * torch.randn_like(control_points[1:-1])
-    control_points[1:-1] = control_points[1:-1] + noise
+
+    # generate batch-wise noise for interior points only
+    noise = 0.025 * torch.randn(B, N - 2, 2, device=control_points.device)
+
+    # apply noise
+    control_points[:, 1:-1, :] += noise
 
     bmp.set_control_points(control_points)
     bmp.set_boundary_derivatives_to_zero()
-    bmp.set_boundary_conditions(q_initial=control_points[0], q_final=control_points[-1])
+    bmp.set_boundary_conditions(q_initial=control_points[..., 0, :], q_final=control_points[..., -1, :])
     trajectory = bmp.get_trajectory()
-    assert torch.allclose(trajectory.q[0], control_points[0])
-    assert torch.allclose(trajectory.q[-1], control_points[-1])
-    assert torch.allclose(trajectory.dq[0], torch.zeros_like(control_points[0]))
-    assert torch.allclose(trajectory.dq[-1], torch.zeros_like(control_points[-1]))
-    assert torch.allclose(trajectory.ddq[0], torch.zeros_like(control_points[0]))
-    assert torch.allclose(trajectory.ddq[-1], torch.zeros_like(control_points[-1]))
+
+    assert torch.allclose(trajectory.q[..., 0, :], control_points[..., 0, :])
+    assert torch.allclose(trajectory.q[..., -1, :], control_points[..., -1, :])
+    assert torch.allclose(trajectory.dq[..., 0, :], torch.zeros_like(control_points[..., 0, :]))
+    assert torch.allclose(trajectory.dq[..., -1, :], torch.zeros_like(control_points[..., -1, :]))
+    assert torch.allclose(trajectory.ddq[..., 0, :], torch.zeros_like(control_points[..., 0, :]))
+    assert torch.allclose(trajectory.ddq[..., -1, :], torch.zeros_like(control_points[..., -1, :]))
 
     # set some arbitrary velocity and acceleration boundary conditions
-    dq_dt_initial = torch.tensor([-0.1, 0.7])
-    dq_dt_final = torch.tensor([0.2, 0.3])
-    d2q_dt2_initial = torch.tensor([0.1, 0.2])
-    d2q_dt2_final = torch.tensor([-0.3, 0.6])
+    dq_dt_initial = torch.tensor([-0.1, 0.7]).expand(B, -1)
+    dq_dt_final = torch.tensor([0.2, 0.3]).expand(B, -1)
+    d2q_dt2_initial = torch.tensor([0.1, 0.2]).expand(B, -1)
+    d2q_dt2_final = torch.tensor([-0.3, 0.6]).expand(B, -1)
     bmp.set_boundary_conditions(
         dq_dt_initial=dq_dt_initial,
         dq_dt_final=dq_dt_final,
@@ -84,10 +101,10 @@ def test_bspline_movement_primitive():
         d2q_dt2_final=d2q_dt2_final,
     )
     trajectory = bmp.get_trajectory()
-    assert torch.allclose(trajectory.dq[0], dq_dt_initial)
-    assert torch.allclose(trajectory.dq[-1], dq_dt_final)
-    assert torch.allclose(trajectory.ddq[0], d2q_dt2_initial)
-    assert torch.allclose(trajectory.ddq[-1], d2q_dt2_final, atol=1e-5)
+    assert torch.allclose(trajectory.dq[..., 0, :], dq_dt_initial)
+    assert torch.allclose(trajectory.dq[..., -1, :], dq_dt_final)
+    assert torch.allclose(trajectory.ddq[..., 0, :], d2q_dt2_initial)
+    assert torch.allclose(trajectory.ddq[..., -1, :], d2q_dt2_final, atol=1e-5)
 
 
 def inside_convex_hull(points: torch.Tensor, hull: ConvexHull, tol: float = 1e-6) -> bool:
@@ -126,10 +143,12 @@ def test_convex_hull_property_Rn(dof, degree=3):
     # add some noise to avoid collinear points
     torch.manual_seed(0)
     control_points[1:-1] = control_points[1:-1] + 0.05 * torch.randn_like(control_points[1:-1])
-    bmp.set_control_points(control_points)
+    bmp.set_control_points(control_points[None, ...])
     bmp.set_boundary_derivatives_to_zero()
     trajectory = bmp.get_trajectory(in_phase=True)
-    assert curve_inside_convex_hull(trajectory.q, control_points), f"Convex hull property failed for dof={dof}"
+    assert curve_inside_convex_hull(trajectory.q.squeeze(0), control_points), (
+        f"Convex hull property failed for dof={dof}"
+    )
 
 
 if __name__ == "__main__":
