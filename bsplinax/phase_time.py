@@ -111,12 +111,11 @@ class PhaseTimeParabola(PhaseTime):
     """
 
     def __init__(self, c1: float = -5.0, c2: float = 1.0, *args, **kwargs):
-        super().__init__(*args, **kwargs)
         assert c1 < 0, "c1 must be less than 0"
         assert 0 < c2 <= 1.0, "c2 must be between 0 and 1"
         self.c1 = float(c1)
         self.c2 = float(c2)
-        super().__init__(**kwargs)
+        super().__init__(*args, **kwargs)
 
     def r_fn(self, s: torch.Tensor) -> torch.Tensor:
         # c1 * s * (s - 1) + 1/(c2*T)
