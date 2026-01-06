@@ -48,10 +48,10 @@ if __name__ == "__main__":
     )
 
     # Set a position constraint at time t=total_duration/2
-    t_des = bmp.phase_time.total_duration / 2
     q_des = to_torch(jnp.array([0.7, 0.6, 0.2]))[None, ...]
     dq_dt_des = to_torch(jnp.array([0.1, 0.4, 0.0]))[None, ...]
     d2q_dt2_des = to_torch(jnp.array([-1.0, -0.5, 0.0]))[None, ...]
+    t_des = torch.tensor([bmp.phase_time.total_duration / 2], dtype=q_des.dtype, device=q_des.device)
     bmp.set_constraint_at_time(t_des, q=q_des, dq_dt=dq_dt_des, d2q_dt2=d2q_dt2_des)
 
     # Compute trajectories
@@ -80,6 +80,8 @@ if __name__ == "__main__":
     q_des = q_des.squeeze(0)
     dq_dt_des = dq_dt_des.squeeze(0)
     d2q_dt2_des = d2q_dt2_des.squeeze(0)
+
+    t_des = t_des.squeeze().item()
 
     # Plot trajectories in 3D
     fig = plt.figure(figsize=(8, 6))

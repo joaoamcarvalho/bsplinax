@@ -6,6 +6,7 @@ import torch
 
 from bsplinax.bspline import BsplineBasisClamped
 from bsplinax.phase_time import PhaseTime, PhaseTimeLinear
+from .utils import assert_batch_shape
 
 
 def maybe_index(x, idx):
@@ -128,11 +129,27 @@ class BsplineMP:
             self.bspline_basis.get_basis_functions(num_control_points)
             self.boundary_derivatives_set = True
 
-    def _get_closest_time_index(self, t: float) -> int:
-        """Get the index of the closest time point in the phase time to the given time t."""
-        assert 0.0 <= t <= self.phase_time.total_duration, f"t={t} outside [0, {self.phase_time.total_duration}]"
-        idx = torch.argmin(torch.abs(self.phase_time.tt - t)).item()
-        return int(idx)
+    def _get_closest_time_index(self, t: torch.Tensor) -> torch.LongTensor:
+        """
+        Get the index of the closest time point in the phase time to each value in t.
+        t: tensor of shape [*add_dim]
+        returns: LongTensor of shape [*add_dim] with the closest indices
+        """
+        assert ((t >= 0.0) & (t <= self.phase_time.total_duration)).all(), (
+            f"t values outside [0, {self.phase_time.total_duration}]"
+        )
+
+        # phase_time.tt has shape [T] (time grid)
+        tt = self.phase_time.tt  # [T]
+
+        # Add extra dims at the end of t so broadcast works
+        # t shape: [...], tt shape: [T] → expands to [..., T]
+        diffs = torch.abs(tt - t.unsqueeze(-1))
+
+        # get indices of the minimum distance along the time axis
+        idx = torch.argmin(diffs, dim=-1)  # shape: same as t
+
+        return idx.long()
 
     def _apply_boundary_derivatives_vector(
         self,
@@ -503,7 +520,7 @@ class BsplineMPRn(BsplineMP):
 
     def set_constraint_at_time(
         self,
-        t: float,
+        t: torch.Tensor,
         q: Optional[torch.Tensor],
         dq_dt: Optional[torch.Tensor] = None,
         d2q_dt2: Optional[torch.Tensor] = None,
@@ -523,17 +540,20 @@ class BsplineMPRn(BsplineMP):
             control_points = self.control_points
         assert control_points is not None
 
-        idx = self._get_closest_time_index(t)
+        idx: torch.LongTensor = self._get_closest_time_index(t)  # shape [*add_dim]
+        batch_shape = self.batch_shape if self.batch_shape is not None else tuple(idx.shape)
 
         rows = []
         rhs = []
         # Position constraint
         if q is not None:
+            assert_batch_shape("q", q, batch_shape)
             rows.append(self.bspline_basis.B[idx])
             rhs.append(q)
 
         # Velocity constraint
         if dq_dt is not None:
+            assert_batch_shape("dq_dt", dq_dt, batch_shape)
             rows.append(self.bspline_basis.dB_ds[idx])
             dq_ds = dq_dt / self.phase_time.r[idx]
             rhs.append(dq_ds)
@@ -541,6 +561,7 @@ class BsplineMPRn(BsplineMP):
         # Acceleration constraint
         if d2q_dt2 is not None:
             assert dq_dt is not None, "Velocity dq_dt must be provided if acceleration constraint is specified."
+            assert_batch_shape("d2q_dt2", d2q_dt2, batch_shape)
             rows.append(self.bspline_basis.d2B_ds2[idx])
             dq_ds = dq_dt / self.phase_time.r[idx]
             d2q_ds2 = (d2q_dt2 - dq_ds * self.phase_time.dr_ds[idx] * self.phase_time.r[idx]) / (
@@ -548,22 +569,24 @@ class BsplineMPRn(BsplineMP):
             )
             rhs.append(d2q_ds2)
 
-        batch_shape = self.batch_shape
         # Basis matrix A and constraints vector c
-        A = torch.stack(rows, dim=0)  # [ k, n_ctrl] k contraints
+        A = torch.stack(rows, dim=0)  # [ k, *add_dim, n_ctrl] k contraints
         c = torch.stack(rhs, dim=0)  # [k, *add_dim, dof]
-        c = c.permute(*torch.arange(1, len(batch_shape) + 1), 0, -1)  # shape (*add_dim, k, dof)
+
+        perm = list(range(1, 1 + len(batch_shape))) + [0, -1]
+        A = A.permute(*perm)  # shape (*add_dim, k, n_ctrl)
+        c = c.permute(*perm)  # shape (*add_dim, k, dof)
 
         # Compute correction
         clamped_size = self.pad_size + 1
-        Aw0 = (
-            A[:, clamped_size:-clamped_size] @ control_points[..., clamped_size:-clamped_size, :]
-        )  # Exclude clamped control points: shape [*add_dim, k, dof]
+        A_sub = A[..., :, clamped_size:-clamped_size]  # (*batch_shape, k, n_ctrl_unclamped)
+        cp_sub = control_points[..., clamped_size:-clamped_size, :]  # (*batch_shape, n_ctrl_unclamped, dof)
+
+        Aw0 = A_sub @ cp_sub  # Exclude clamped control points: shape [*add_dim, k, dof]
         delta = c - Aw0
+
         # Minimal-norm solution of A * correction = delta
-        correction = torch.linalg.lstsq(
-            (A[:, clamped_size:-clamped_size])[(None,) * len(self.batch_shape) + (...,)], delta, driver="gelsd"
-        ).solution  # [*add_dim, clamped_n_ctrl, dof]
+        correction = torch.linalg.lstsq(A_sub, delta, driver="gelsd").solution  # [*add_dim, n_ctrl_unclamped, dof]
 
         # Update control points safely
         cp_new = control_points.clone()

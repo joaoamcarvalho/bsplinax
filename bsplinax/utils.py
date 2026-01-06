@@ -1,5 +1,15 @@
 import jax
 import jax.numpy as jnp
+import torch
+
+
+def assert_batch_shape(name: str, x: torch.Tensor, batch_shape):
+    """
+    Checks whether leading dimensions matches the batch shape
+    """
+    assert tuple(x.shape[: len(batch_shape)]) == batch_shape, (
+        f"{name} batch dims {x.shape[: len(batch_shape)]} do not match the batch_shape {batch_shape}"
+    )
 
 
 def validate_rotation_singularities(log_rotations: jnp.ndarray, safety_margin_radians: float = 0.01) -> None:
