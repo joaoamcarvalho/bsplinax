@@ -545,6 +545,11 @@ class BsplineMPRn(BsplineMP):
 
         rows = []
         rhs = []
+
+        # for allowing correct broadcasting
+        r = self.phase_time.r[idx].unsqueeze(-1)  # [*add_dim, 1]
+        dr_ds = self.phase_time.dr_ds[idx].unsqueeze(-1)  # [*add_dim, 1]
+
         # Position constraint
         if q is not None:
             assert_batch_shape("q", q, batch_shape)
@@ -555,7 +560,7 @@ class BsplineMPRn(BsplineMP):
         if dq_dt is not None:
             assert_batch_shape("dq_dt", dq_dt, batch_shape)
             rows.append(self.bspline_basis.dB_ds[idx])
-            dq_ds = dq_dt / self.phase_time.r[idx]
+            dq_ds = dq_dt / r
             rhs.append(dq_ds)
 
         # Acceleration constraint
@@ -563,10 +568,8 @@ class BsplineMPRn(BsplineMP):
             assert dq_dt is not None, "Velocity dq_dt must be provided if acceleration constraint is specified."
             assert_batch_shape("d2q_dt2", d2q_dt2, batch_shape)
             rows.append(self.bspline_basis.d2B_ds2[idx])
-            dq_ds = dq_dt / self.phase_time.r[idx]
-            d2q_ds2 = (d2q_dt2 - dq_ds * self.phase_time.dr_ds[idx] * self.phase_time.r[idx]) / (
-                self.phase_time.r[idx] ** 2
-            )
+            dq_ds = dq_dt / r
+            d2q_ds2 = (d2q_dt2 - dq_ds * dr_ds * r) / (r**2)
             rhs.append(d2q_ds2)
 
         # Basis matrix A and constraints vector c
