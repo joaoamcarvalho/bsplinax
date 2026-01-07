@@ -367,7 +367,7 @@ class BsplineMPRn(BsplineMP):
             # unconstrained least-squares: minimize ||B_data w - p_data||^2
             # torch.linalg.lstsq returns an object; x solution in .solution in PyTorch 2.x
             sol = torch.linalg.lstsq(
-                B_data[(None,) * len(self.batch_shape) + (...,)], p_data, rcond=None, driver="gelsd"
+                B_data[(None,) * len(self.batch_shape) + (...,)], p_data, rcond=None, driver="gels"
             ).solution
             control_points = sol  # [*add_dim, n_ctrl, dof]
         else:
@@ -381,7 +381,7 @@ class BsplineMPRn(BsplineMP):
                 constraint_matrix[(None,) * len(self.batch_shape) + (...,)],
                 constraint_targets_matrix,
                 rcond=None,
-                driver="gelsd",
+                driver="gels",
             ).solution
 
             residual = p_data - B_data @ control_points_constraints
@@ -397,7 +397,7 @@ class BsplineMPRn(BsplineMP):
                     (B_data @ null_basis)[(None,) * len(self.batch_shape) + (...,)],
                     residual,
                     rcond=None,
-                    driver="gelsd",
+                    driver="gels",
                 ).solution
                 control_points = control_points_constraints + null_basis @ (correction)
 
@@ -589,7 +589,7 @@ class BsplineMPRn(BsplineMP):
         delta = c - Aw0
 
         # Minimal-norm solution of A * correction = delta
-        correction = torch.linalg.lstsq(A_sub, delta, driver="gelsd").solution  # [*add_dim, n_ctrl_unclamped, dof]
+        correction = torch.linalg.lstsq(A_sub, delta, driver="gels").solution  # [*add_dim, n_ctrl_unclamped, dof]
 
         # Update control points safely
         cp_new = control_points.clone()
