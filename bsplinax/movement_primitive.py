@@ -6,7 +6,7 @@ import torch
 
 from bsplinax.bspline import BsplineBasisClamped
 from bsplinax.phase_time import PhaseTime, PhaseTimeLinear
-from .utils import assert_batch_shape
+from .utils import assert_batch_shape, linear_regression
 
 
 def maybe_index(x, idx):
@@ -365,10 +365,8 @@ class BsplineMPRn(BsplineMP):
 
         if not constraint_rows:
             # unconstrained least-squares: minimize ||B_data w - p_data||^2
-            # torch.linalg.lstsq returns an object; x solution in .solution in PyTorch 2.x
-            sol = torch.linalg.lstsq(
-                B_data[(None,) * len(self.batch_shape) + (...,)], p_data, rcond=None, driver="gels"
-            ).solution
+            # linear_regression returns an object; x solution in .solution in PyTorch 2.x
+            sol = linear_regression(B_data[(None,) * len(self.batch_shape) + (...,)], p_data, rcond=None, driver="gels")
             control_points = sol  # [*add_dim, n_ctrl, dof]
         else:
             constraint_matrix = torch.stack(constraint_rows, dim=0)  # (k, n_ctrl) k: constraints
@@ -377,12 +375,12 @@ class BsplineMPRn(BsplineMP):
                 *torch.arange(1, len(batch_shape) + 1), 0, -1
             )  # shape (*add_dim, k, dof)
 
-            control_points_constraints = torch.linalg.lstsq(
+            control_points_constraints = linear_regression(
                 constraint_matrix[(None,) * len(self.batch_shape) + (...,)],
                 constraint_targets_matrix,
                 rcond=None,
                 driver="gels",
-            ).solution
+            )
 
             residual = p_data - B_data @ control_points_constraints
 
@@ -393,12 +391,12 @@ class BsplineMPRn(BsplineMP):
             if null_basis.shape[-1] == 0:
                 control_points = control_points_constraints
             else:
-                correction = torch.linalg.lstsq(
+                correction = linear_regression(
                     (B_data @ null_basis)[(None,) * len(self.batch_shape) + (...,)],
                     residual,
                     rcond=None,
                     driver="gels",
-                ).solution
+                )
                 control_points = control_points_constraints + null_basis @ (correction)
 
         self.set_control_points(control_points)  # [*add_dim, n_ctrl, dof]
@@ -589,7 +587,7 @@ class BsplineMPRn(BsplineMP):
         delta = c - Aw0
 
         # Minimal-norm solution of A * correction = delta
-        correction = torch.linalg.lstsq(A_sub, delta, driver="gels").solution  # [*add_dim, n_ctrl_unclamped, dof]
+        correction = linear_regression(A_sub, delta, driver="gels")  # [*add_dim, n_ctrl_unclamped, dof]
 
         # Update control points safely
         cp_new = control_points.clone()
