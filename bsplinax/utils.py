@@ -17,11 +17,11 @@ def linear_regression(A: torch.Tensor, B: torch.Tensor, rcond=None, driver=None)
     x = torch.linalg.lstsq(A, B, rcond=None, driver="gels").solution
 
     # fallback to cpu with SVD
-    if torch.isinf(x).any():
+    if torch.isnan(x).any() or torch.isinf(x).any():
         device = x.device
         # fallback to SVD in this case as A_sub is ill-defined
         x = torch.linalg.lstsq(A.cpu(), B.cpu(), rcond=None, driver="gelsd").solution
-        assert not torch.isinf(x).any(), "torch lstq is causing nans"
+        assert not torch.isnan(x).any() or torch.isinf(x).any(), "torch lstq is causing Nans or infs"
         x = x.to(device)
     return x
 
