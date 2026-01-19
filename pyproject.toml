@@ -5,7 +5,7 @@ description = "B-spline basis functions and derivatives in JAX"
 authors = [{ name="Joao Carvalho", email="joao@robot-learning.de" }]
 license = {text = "MIT"}
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.10"
 dependencies = [
     "flax>=0.10.4",
     "h5py>=3.15.1",
@@ -15,7 +15,6 @@ dependencies = [
     "matplotlib>=3.10.7",
     "numpy>=1.24",
     "pytest>=8.4.2",
-    "scipy>=1.16.2",
     "seaborn>=0.13.2",
 ]
 
