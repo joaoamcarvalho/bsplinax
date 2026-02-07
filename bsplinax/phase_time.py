@@ -127,6 +127,53 @@ class PhaseTimeParabola(PhaseTime):
     # Optionally implement phi_s and phi_inv_t; they require integrating/inverting phi(s).
     # For now, leave them unimplemented if not needed.
 
+class PhaseTimeExponentialDecay(PhaseTime):
+    r"""Exponential-decay phase with no offset (a = 0), decay_rate k fixed.
+
+    Base (unscaled) profile:
+        r0(s) = exp(-k * s)
+
+    The PhaseTime base class computes:
+        ratio = T_tmp / total_duration
+    and _r_fn returns ratio * r0(s). Therefore phi(s) and phi_inv_t account
+    for that scaling (phi(s) = (1/ratio) * I(s) where I(s) is the integral
+    of 1/r0).
+    """
+
+    def __init__(self, decay_rate: float = 3.0, *args, **kwargs):
+        """
+        decay_rate: fixed k >= 0 (no solver).
+        *args/**kwargs forwarded to PhaseTime (total_duration, num_time_points, device, dtype).
+        """
+        assert decay_rate >= 0.0, "decay_rate must be non-negative"
+        self.k = float(decay_rate)
+        super().__init__(*args, **kwargs)
+
+    def r_fn(self, s: torch.Tensor) -> torch.Tensor:
+        """r0(s) = exp(-k s). Works for vector or scalar s."""
+        return torch.exp(-self.k * s)
+
+    def phi_s(self, s: torch.Tensor) -> torch.Tensor:
+        """t = phi(s) = (1/ratio) * I(s), where I(s) = ∫_0^s 1/r0(u) du.
+
+        For a=0: I(s) = ∫_0^s e^{k u} du = (e^{k s} - 1)/k  (k != 0),
+        or I(s) = s when k == 0.
+        """
+        
+        base = (torch.exp(self.k * s) - 1.0) / self.k
+        return base / float(self.ratio)
+
+    def phi_inv_t(self, t: torch.Tensor) -> torch.Tensor:
+        """s = phi^{-1}(t).
+        Let t_scaled = ratio * t = I(s).
+        For k != 0: I(s) = (e^{k s} - 1)/k  => s = (1/k) * ln(1 + k * t_scaled).
+        For k == 0: I(s) = s => s = t_scaled.
+        """
+        
+        t_scaled = float(self.ratio) * t  # this equals I(s)
+        inner = 1.0 + self.k * t_scaled
+        return torch.log(inner) / self.k
+
 
 if __name__ == "__main__":
     # simple smoke tests
@@ -144,3 +191,20 @@ if __name__ == "__main__":
         "tt[-1]:",
         float(phase_time_parabola.tt[-1].item()),
     )
+    
+    # Exponential decay smoke test
+    phase_time_exp = PhaseTimeExponentialDecay(decay_rate=3.0, total_duration=5.0, num_time_points=1024)
+    print(
+        "Exponential: r[0:5]:",
+        phase_time_exp.r[:5].cpu().numpy(),
+        "tt[-1]:",
+        float(phase_time_exp.tt[-1].item()),
+    )
+
+    # test phi_s/phi_inv_t consistency (few sample points)
+    s_samples = torch.tensor([0.0, 0.25, 0.5, 0.75, 1.0], dtype=torch.float32)
+    t_from_s = phase_time_exp.phi_s(s_samples)
+    s_recovered = phase_time_exp.phi_inv_t(t_from_s)
+    print("s_samples:", s_samples.numpy())
+    print("t_from_s:", t_from_s.detach().cpu().numpy())
+    print("s_recovered:", s_recovered.detach().cpu().numpy())
