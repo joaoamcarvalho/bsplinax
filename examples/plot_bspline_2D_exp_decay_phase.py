@@ -5,7 +5,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 from bsplinax.movement_primitive import BsplineMPRn
-from bsplinax.phase_time import PhaseTimeLinear
+from bsplinax.phase_time import PhaseTimeExponentialDecay
 
 
 # helpers (minimal)
@@ -19,10 +19,10 @@ def to_jax(tensor):
     # ensure tensor is on CPU and converted to numpy first
     return jnp.array(tensor.detach().cpu().numpy())
 
-
 if __name__ == "__main__":
     bmp = BsplineMPRn(
-        degree=3, num_control_points=5, num_phase_points=512, total_duration=3.0, phase_time_cls=PhaseTimeLinear
+        degree=4, num_control_points=12, num_phase_points=512, total_duration=3.0, phase_time_cls=PhaseTimeExponentialDecay,
+        phase_time_kwargs = {"decay_rate" : 3.0}
     )
     control_points = jnp.repeat(jnp.linspace(0, 1, bmp.num_control_points)[:, None], 2, axis=-1)
     # Add some noise to the inner control points
