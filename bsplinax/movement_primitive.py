@@ -126,7 +126,10 @@ class BsplineMP:
             self.control_points = pad_array(self.control_points)
             num_control_points = self.control_points.shape[-2]
 
-            self.bspline_basis.get_basis_functions(num_control_points)
+            # Don't compute basis again if it is already set for num_control_points
+            if num_control_points != self.num_control_points:
+                self.bspline_basis.get_basis_functions(num_control_points)
+            
             self.boundary_derivatives_set = True
 
     def _get_closest_time_index(self, t: torch.Tensor) -> torch.LongTensor:
