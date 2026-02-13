@@ -1,6 +1,18 @@
 import jax
 import jax.numpy as jnp
 import torch
+import numpy as np
+
+
+def to_torch(x):
+    # convert jax/numpy array to torch tensor (float32)
+    return torch.as_tensor(np.asarray(x), dtype=torch.float32)
+
+
+def to_jax(tensor):
+    # convert torch tensor to jax array
+    # ensure tensor is on CPU and converted to numpy first
+    return jnp.array(tensor.detach().cpu().numpy())
 
 
 def linear_regression(A: torch.Tensor, B: torch.Tensor, rcond=None, driver=None):

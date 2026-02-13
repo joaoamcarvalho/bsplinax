@@ -1,3 +1,4 @@
+from bsplinax.utils import to_torch
 import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
@@ -8,18 +9,6 @@ from bsplinax.movement_primitive import BsplineMPRn
 from bsplinax.phase_time import PhaseTimeExponentialDecay
 
 
-# helpers (minimal)
-def to_torch(x):
-    # convert jax/numpy array to torch tensor (float32)
-    return torch.as_tensor(np.asarray(x), dtype=torch.float32)
-
-
-def to_jax(tensor):
-    # convert torch tensor to jax array
-    # ensure tensor is on CPU and converted to numpy first
-    return jnp.array(tensor.detach().cpu().numpy())
-
-
 if __name__ == "__main__":
     bmp = BsplineMPRn(
         degree=4, num_control_points=12, num_phase_points=512, total_duration=3.0, phase_time_cls=PhaseTimeExponentialDecay,
@@ -28,7 +17,7 @@ if __name__ == "__main__":
     control_points = jnp.repeat(jnp.linspace(0, 1, bmp.num_control_points)[:, None], 3, axis=-1)
     # Add some noise to the inner control points
     key = jax.random.PRNGKey(0)
-    control_points = control_points.at[1:-1].add(0.025 * jax.random.normal(key, shape=control_points[1:-1].shape))
+    control_points = control_points.at[1:-1].add(0.05 * jax.random.normal(key, shape=control_points[1:-1].shape))
     bmp.set_control_points(to_torch(control_points)[None, ...])
     bmp.set_boundary_derivatives_to_zero()
 

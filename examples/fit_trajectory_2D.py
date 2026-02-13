@@ -1,3 +1,4 @@
+from bsplinax.utils import to_jax, to_torch
 import jax
 import jax.numpy as jnp
 import scipy
@@ -7,18 +8,6 @@ import numpy as np
 import torch
 
 from bsplinax.movement_primitive import BsplineMPRn, TrajectoryRn
-
-
-# helpers (minimal)
-def to_torch(x):
-    # convert jax/numpy array to torch tensor (float32)
-    return torch.as_tensor(np.asarray(x), dtype=torch.float32)
-
-
-def to_jax(tensor):
-    # convert torch tensor to jax array
-    # ensure tensor is on CPU and converted to numpy first
-    return jnp.array(tensor.detach().cpu().numpy())
 
 
 if __name__ == "__main__":

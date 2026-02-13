@@ -1,13 +1,8 @@
+from bsplinax.utils import to_jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 
 from bsplinax.bspline import BsplineBasis, BsplineBasisClamped
-
-
-def to_jax(tensor):
-    # convert torch tensor to jax array
-    # ensure tensor is on CPU and converted to numpy first
-    return jnp.array(tensor.detach().cpu().numpy())
 
 
 if __name__ == "__main__":
