@@ -16,7 +16,7 @@ if __name__ == "__main__":
     control_points = jnp.repeat(jnp.linspace(0, 1, bmp.num_control_points)[:, None], 2, axis=-1)
     # Add some noise to the inner control points
     key = jax.random.PRNGKey(42)
-    control_points = control_points.at[1:-1].add(0.4 * jax.random.normal(key, shape=control_points[1:-1].shape))
+    control_points = control_points.at[1:-1].add(0.05 * jax.random.normal(key, shape=control_points[1:-1].shape))
     bmp.set_control_points(to_torch(control_points)[None, ...])
     bmp.set_boundary_derivatives_to_zero()
 
