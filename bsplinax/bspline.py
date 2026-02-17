@@ -149,13 +149,30 @@ class BsplineBasis(abc.ABC):
         if self.is_clamped:
             M = self.num_knots_intervals - 2 * self.degree
 
+            # zero the first and last rows entirely to avoid leftover autodiff noise
+            self.B[0, :] = 0.0
+            self.B[-1, :] = 0.0
+            self.dB_ds[0, :] = 0.0
+            self.dB_ds[-1, :] = 0.0
+            self.d2B_ds2[0, :] = 0.0
+            self.d2B_ds2[-1, :] = 0.0
+            self.d3B_ds3[0, :] = 0.0
+            self.d3B_ds3[-1, :] = 0.0
+
             # B (last row)
+            self.B[0, 0] = 1.0
             self.B[-1, -1] = 1.0
 
             # dB_ds (last 2 cols): [ -d, +d ] * M
             if self.degree >= 1:
                 # TODO - check coefficients...
                 coeff1 = M * self.degree
+
+                # At s=0
+                self.dB_ds[0, 0] = -coeff1
+                self.dB_ds[0, 1] = +coeff1
+                
+                # At  s=1
                 self.dB_ds[-1, -2] = -coeff1
                 self.dB_ds[-1, -1] = +coeff1
 
@@ -163,18 +180,33 @@ class BsplineBasis(abc.ABC):
             if self.degree >= 2:
                 # TODO - check coefficients...
                 coeff2 = (M**2) * self.degree * (self.degree - 1)
-                self.d2B_ds2[-1, -3] = 1 / 2 * coeff2
-                self.d2B_ds2[-1, -2] = -3 / 2 * coeff2
+                
+                # At s=0
+                self.d2B_ds2[0, 0] = +coeff2
+                self.d2B_ds2[0, 1] = -2 * coeff2
+                self.d2B_ds2[0, 2] = +coeff2
+                
+                # At s=1
+                self.d2B_ds2[-1, -3] = +coeff2
+                self.d2B_ds2[-1, -2] = -2 * coeff2
                 self.d2B_ds2[-1, -1] = +coeff2
 
             # d3B_ds3 (last 4 cols): [ -1, +3, -3, +1 ] * d(d-1)(d-2) * M^3
             if self.degree >= 3:
                 # TODO - is missing (self.degree - 1)? Check coefficients...
                 coeff3 = (M**3) * self.degree * (self.degree - 2)
-                self.d3B_ds3[-1, -4] = -1.0 * coeff3
-                self.d3B_ds3[-1, -3] = +5.5 * coeff3
-                self.d3B_ds3[-1, -2] = -10.5 * coeff3
-                self.d3B_ds3[-1, -1] = +6.0 * coeff3
+                
+                # At s=0
+                self.d3B_ds3[0, 0] = -1 * coeff3
+                self.d3B_ds3[0, 1] = +3 * coeff3
+                self.d3B_ds3[0, 2] = -3 * coeff3
+                self.d3B_ds3[0, 3] = +1 * coeff3                
+                
+                # At s=1
+                self.d3B_ds3[-1, -4] = -1 * coeff3
+                self.d3B_ds3[-1, -3] = +3 * coeff3
+                self.d3B_ds3[-1, -2] = -3 * coeff3
+                self.d3B_ds3[-1, -1] = +1 * coeff3
 
 
 class BsplineBasisClamped(BsplineBasis):
