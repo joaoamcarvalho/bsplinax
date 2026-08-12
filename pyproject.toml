@@ -16,11 +16,12 @@ dependencies = [
     "numpy>=1.24",
     "pytest>=8.4.2",
     "seaborn>=0.13.2",
+    "torch>=2.0",
 ]
 
 [project.optional-dependencies]
 cuda = [
-    "jax[cuda]>=0.8.0",
+    "jax[cuda13]>=0.8.0; python_version >= '3.11'",
 ]
 dev = [
     "pre-commit>=4.3.0",

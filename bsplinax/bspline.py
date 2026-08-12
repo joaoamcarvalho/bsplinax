@@ -138,9 +138,14 @@ class BsplineBasis(abc.ABC):
             return bspline_basis_at_s(s, self.knots, self.degree)
 
         self.B = tf.vmap(f_aux)(self.ss)
-        self.dB_ds = tf.vmap(tf.jacrev(f_aux))(self.ss)
-        self.d2B_ds2 = tf.vmap(tf.jacrev(tf.jacrev(f_aux)))(self.ss)
-        self.d3B_ds3 = tf.vmap(tf.jacrev(tf.jacrev(tf.jacrev(f_aux))))(self.ss)
+
+        # For derivatives above the polynomial degree, torch.func can return an
+        # expanded zero tensor whose columns share storage (that is, stride 0).
+        # Materialize the results because clamped splines overwrite their endpoint
+        # rows below.
+        self.dB_ds = tf.vmap(tf.jacrev(f_aux))(self.ss).clone()
+        self.d2B_ds2 = tf.vmap(tf.jacrev(tf.jacrev(f_aux)))(self.ss).clone()
+        self.d3B_ds3 = tf.vmap(tf.jacrev(tf.jacrev(tf.jacrev(f_aux))))(self.ss).clone()
 
         # There is a discontinuity at the last knot point (s=1), so derivatives from
         # automatic differentiation are not well defined. We set them manually.
@@ -171,7 +176,7 @@ class BsplineBasis(abc.ABC):
                 # At s=0
                 self.dB_ds[0, 0] = -coeff1
                 self.dB_ds[0, 1] = +coeff1
-                
+
                 # At  s=1
                 self.dB_ds[-1, -2] = -coeff1
                 self.dB_ds[-1, -1] = +coeff1
@@ -180,12 +185,12 @@ class BsplineBasis(abc.ABC):
             if self.degree >= 2:
                 # TODO - check coefficients...
                 coeff2 = (M**2) * self.degree * (self.degree - 1)
-                
+
                 # At s=0
                 self.d2B_ds2[0, 0] = +coeff2
                 self.d2B_ds2[0, 1] = -2 * coeff2
                 self.d2B_ds2[0, 2] = +coeff2
-                
+
                 # At s=1
                 self.d2B_ds2[-1, -3] = +coeff2
                 self.d2B_ds2[-1, -2] = -2 * coeff2
@@ -195,13 +200,13 @@ class BsplineBasis(abc.ABC):
             if self.degree >= 3:
                 # TODO - is missing (self.degree - 1)? Check coefficients...
                 coeff3 = (M**3) * self.degree * (self.degree - 2)
-                
+
                 # At s=0
                 self.d3B_ds3[0, 0] = -1 * coeff3
                 self.d3B_ds3[0, 1] = +3 * coeff3
                 self.d3B_ds3[0, 2] = -3 * coeff3
-                self.d3B_ds3[0, 3] = +1 * coeff3                
-                
+                self.d3B_ds3[0, 3] = +1 * coeff3
+
                 # At s=1
                 self.d3B_ds3[-1, -4] = -1 * coeff3
                 self.d3B_ds3[-1, -3] = +3 * coeff3

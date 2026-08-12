@@ -2,7 +2,7 @@ import torch
 import numpy as np
 import pytest
 
-from bsplinax.bspline import bspline_basis_at_s
+from bsplinax.bspline import BsplineBasisClamped, bspline_basis_at_s
 from bsplinax.movement_primitive import BsplineMPRn
 from bsplinax.phase_time import PhaseTime, PhaseTimeLinear, PhaseTimeParabola
 
@@ -42,6 +42,19 @@ def test_bspline_partition_of_unity_param(is_clamped: bool):
         assert torch.isclose(partition_sum, torch.tensor(1.0), atol=1e-6).item(), (
             f"is_clamped={is_clamped}, s={s}, sum={partition_sum}"
         )
+
+
+@pytest.mark.parametrize("degree", range(4))
+def test_clamped_basis_supports_low_degree_endpoint_corrections(degree: int):
+    basis = BsplineBasisClamped(degree=degree, num_control_points=5, num_phase_points=32)
+
+    assert basis.B[0, 0] == 1.0
+    assert basis.B[-1, -1] == 1.0
+
+    derivatives = (basis.dB_ds, basis.d2B_ds2, basis.d3B_ds3)
+    for derivative_order, derivative in enumerate(derivatives, start=1):
+        if derivative_order > degree:
+            assert torch.count_nonzero(derivative) == 0
 
 
 @pytest.mark.parametrize("phase_time_cls", [PhaseTimeLinear, PhaseTimeParabola])
