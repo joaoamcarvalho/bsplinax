@@ -1,28 +1,32 @@
+from bsplinax.utils import to_torch
 import jax
 import jax.numpy as jnp
+import torch
+import numpy as np
 import matplotlib.pyplot as plt
 
-from bsplinax.movement_primitive import BsplineMP
-from bsplinax.phase_time import PhaseTimeLinear
+from bsplinax.movement_primitive import BsplineMPRn
+from bsplinax.phase_time import PhaseTimeParabola
+
 
 if __name__ == "__main__":
-    bmp = BsplineMP(
-        degree=4, num_control_points=12, num_phase_points=512, total_duration=3.0, phase_time_cls=PhaseTimeLinear
+    bmp = BsplineMPRn(
+        degree=4, num_control_points=12, num_phase_points=512, total_duration=3.0, phase_time_cls=PhaseTimeParabola
     )
     control_points = jnp.repeat(jnp.linspace(0, 1, bmp.num_control_points)[:, None], 2, axis=-1)
     # Add some noise to the inner control points
-    key = jax.random.PRNGKey(0)
-    control_points = control_points.at[1:-1].add(0.025 * jax.random.normal(key, shape=control_points[1:-1].shape))
-    bmp.set_control_points(control_points)
+    key = jax.random.PRNGKey(42)
+    control_points = control_points.at[1:-1].add(0.05 * jax.random.normal(key, shape=control_points[1:-1].shape))
+    bmp.set_control_points(to_torch(control_points)[None, ...])
     bmp.set_boundary_derivatives_to_zero()
 
     # Set boundary conditions
-    q_initial = control_points[0]
-    q_final = control_points[-1]
-    dq_dt_initial = jnp.array([0.1, 0.2])
-    dq_dt_final = jnp.array([0.1, -0.1])
-    d2q_dt2_initial = jnp.array([0.0, 0.0])
-    d2q_dt2_final = jnp.array([0.0, 0.0])
+    q_initial = to_torch(control_points[0, :])[None, ...]
+    q_final = to_torch(control_points[-1, :])[None, ...]
+    dq_dt_initial = to_torch(jnp.array([0.0, 0.2]))[None, ...]
+    dq_dt_final = to_torch(jnp.array([0.0, 0.0]))[None, ...]
+    d2q_dt2_initial = to_torch(jnp.array([0.0, 0.0]))[None, ...]
+    d2q_dt2_final = to_torch(jnp.array([0.0, 1.0]))[None, ...]
     bmp.set_boundary_conditions(
         q_initial=q_initial,
         q_final=q_final,
@@ -31,17 +35,42 @@ if __name__ == "__main__":
         d2q_dt2_initial=d2q_dt2_initial,
         d2q_dt2_final=d2q_dt2_final,
     )
-    
+
     # Set a position constraint at time t=total_duration/2
-    t_des = bmp.phase_time.total_duration / 2
-    q_des = jnp.array([0.7, 0.6])
-    dq_dt_des = jnp.array([0.1, 0.4])
-    d2q_dt2_des = jnp.array([-1.0, -0.5])
+    q_des = to_torch(jnp.array([0.7, 0.6]))[None, ...]
+    dq_dt_des = to_torch(jnp.array([0.1, 0.4]))[None, ...]
+    d2q_dt2_des = to_torch(jnp.array([-1.0, -0.5]))[None, ...]
+    t_des = torch.tensor([bmp.phase_time.total_duration / 2], dtype=q_des.dtype, device=q_des.device)
     bmp.set_constraint_at_time(t_des, q=q_des, dq_dt=dq_dt_des, d2q_dt2=d2q_dt2_des)
 
     # Compute trajectories
     traj_t = bmp.get_trajectory()
     traj_s = bmp.get_trajectory(in_phase=True)
+
+    # remove the additional dummy batch dim
+    bmp.control_points = bmp.control_points.squeeze(0)
+    traj_t.q = traj_t.q.squeeze(0)
+    traj_t.dq = traj_t.dq.squeeze(0)
+    traj_t.ddq = traj_t.ddq.squeeze(0)
+    traj_t.dddq = traj_t.dddq.squeeze(0)
+
+    traj_s.q = traj_s.q.squeeze(0)
+    traj_s.dq = traj_s.dq.squeeze(0)
+    traj_s.ddq = traj_s.ddq.squeeze(0)
+    traj_s.dddq = traj_s.dddq.squeeze(0)
+
+    q_initial = q_initial.squeeze(0)
+    q_final = q_final.squeeze(0)
+    dq_dt_initial = dq_dt_initial.squeeze(0)
+    dq_dt_final = dq_dt_final.squeeze(0)
+    d2q_dt2_initial = d2q_dt2_initial.squeeze(0)
+    d2q_dt2_final = d2q_dt2_final.squeeze(0)
+
+    q_des = q_des.squeeze(0)
+    dq_dt_des = dq_dt_des.squeeze(0)
+    d2q_dt2_des = d2q_dt2_des.squeeze(0)
+
+    t_des = t_des.squeeze().item()
 
     # Plot trajectories in 2D
     fig, ax = plt.subplots(figsize=(8, 6))

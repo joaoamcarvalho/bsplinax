@@ -1,67 +1,82 @@
 import abc
-from functools import partial
 
-import jax
-import jax.numpy as jnp
+import torch
+import torch.func as tf
+from typing import Optional
 
-jax.config.update("jax_default_matmul_precision", "high")
-
-
-@jax.jit
-def _safe_div(num: jnp.ndarray, den: jnp.ndarray):
-    den_safe = jnp.where(den == 0.0, 1.0, den)
-    return (num / den_safe) * (den != 0.0)
+torch.set_float32_matmul_precision("high")
 
 
-@partial(jax.jit, static_argnames=("degree"))
-def bspline_basis_at_s(s: float, knots: jnp.ndarray, degree: int):
-    """Compute the B-spline basis function values at a given phase s.
+def _safe_div(num: torch.Tensor, den: torch.Tensor) -> torch.Tensor:
+    """Safe division: return (num/den) but zero where den == 0 (like your JAX _safe_div)."""
+    denom_safe = torch.where(den == 0.0, torch.ones_like(den), den)
+    return (num / denom_safe) * (den != 0.0).to(num.dtype)
+
+
+def bspline_basis_at_s(
+    s: torch.Tensor, knots: torch.Tensor, degree: int, *, _extend_right_endpoint: bool = False
+) -> torch.Tensor:
+    """Compute B-spline basis values on the half-open knot domain.
 
     Args:
         s (float): The phase parameter.
-        knots (jnp.ndarray): The knot vector.
+        knots (torch.Tensor): The knot vector.
         degree (int): The degree of the B-spline.
-        is_clamped (bool): Whether the B-spline is clamped at the boundaries.
 
     Returns:
-        jnp.ndarray: The B-spline basis function values at s.
+        torch.Tensor: The B-spline basis values at ``s``. At the final knot,
+            the result is zero because knot spans are half-open.
 
     """
     num_knots = knots.shape[0]
     num_control_points = num_knots - degree - 1
     last_row_len = num_knots - 1
 
-    B = jnp.zeros((degree + 1, last_row_len), dtype=knots.dtype)
+    dtype = knots.dtype
+    device = knots.device
 
-    # degree-0
-    u_left, u_right = knots[:-1], knots[1:]
-    B0 = ((s >= u_left) & (s < u_right)).astype(knots.dtype)
-    B = B.at[0].set(B0)
+    # Degree-zero bases are defined on half-open knot spans. For a sampled
+    # trajectory's final row only, select the final non-empty span so the
+    # recursion evaluates the polynomial's unique left limit at the last knot.
+    u_left = knots[:-1]
+    u_right = knots[1:]
+    active_spans = (s >= u_left) & (s < u_right)
+    if _extend_right_endpoint:
+        active_spans = active_spans | ((s == knots[-1]) & (u_right == knots[-1]) & (u_left < u_right))
+    B0 = active_spans.to(dtype)
 
-    idx = jnp.arange(last_row_len)
+    B_levels = [B0]
 
-    def step_k(k, B_acc):
+    idx = torch.arange(last_row_len, device=device)
+
+    # Cox–de Boor recursion
+    for k in range(1, degree + 1):
         L = last_row_len - k
-        # safe gathers (no OOB even though we later mask tail)
-        u_i = jnp.take(knots, idx, mode="clip")
-        u_i_k = jnp.take(knots, idx + k, mode="clip")
-        u_i1 = jnp.take(knots, idx + 1, mode="clip")
-        u_i_k1 = jnp.take(knots, idx + k + 1, mode="clip")
 
-        Bprev_i = jnp.take(B_acc[k - 1], idx, mode="clip")
-        Bprev_ip = jnp.take(B_acc[k - 1], idx + 1, mode="clip")
+        # Safe indexing
+        idx_i = torch.clamp(idx, 0, num_knots - 1)
+        idx_ik = torch.clamp(idx + k, 0, num_knots - 1)
+        idx_i1 = torch.clamp(idx + 1, 0, num_knots - 1)
+        idx_ik1 = torch.clamp(idx + k + 1, 0, num_knots - 1)
+
+        u_i = knots[idx_i]
+        u_i_k = knots[idx_ik]
+        u_i1 = knots[idx_i1]
+        u_i_k1 = knots[idx_ik1]
+
+        B_prev = B_levels[-1]
+        Bprev_i = B_prev[torch.clamp(idx, 0, B_prev.shape[0] - 1)]
+        Bprev_ip = B_prev[torch.clamp(idx + 1, 0, B_prev.shape[0] - 1)]
 
         a = _safe_div((s - u_i) * Bprev_i, (u_i_k - u_i))
         b = _safe_div((u_i_k1 - s) * Bprev_ip, (u_i_k1 - u_i1))
 
         Bk_full = a + b
-        Bk = jnp.where(idx < L, Bk_full, 0.0)  # mask invalid tail
-        return B_acc.at[k].set(Bk)
+        Bk = Bk_full * (idx < L)
 
-    B = jax.lax.fori_loop(1, degree + 1, step_k, B)
-    B_s = B[degree, :num_control_points]
+        B_levels.append(Bk)
 
-    return B_s
+    return B_levels[-1][:num_control_points].clone()
 
 
 class BsplineBasis(abc.ABC):
@@ -82,73 +97,75 @@ class BsplineBasis(abc.ABC):
         num_control_points: int = 16,
         is_clamped: bool = False,
         num_phase_points: int = 1024,
+        device: Optional[torch.device] = None,
+        dtype: torch.dtype = torch.float32,
         **kwargs,
     ):
         self.degree = degree
-        self.num_control_points = num_control_points
         self.is_clamped = is_clamped
         self.type_bspline = "clamped" if is_clamped else "standard"
+        self.num_phase_points = num_phase_points
+        self.device = device or torch.device("cpu")
+        self.dtype = dtype
+
+        self.get_basis_functions(num_control_points)
+
+    def get_basis_functions(self, num_control_points: int):
+        if num_control_points < self.degree + 1:
+            raise ValueError(
+                f"Got degree={self.degree} and num_control_points={num_control_points}; "
+                f"at least {self.degree + 1} control points are required."
+            )
+        self.num_control_points = num_control_points
+
         # u = [u_0, ..., u_m], num_knots_intervals := m
         self.num_knots_intervals = self.num_control_points + self.degree
         self.num_knots = self.num_knots_intervals + 1
-        self.num_phase_points = num_phase_points
 
         # Build knots vector
-        if is_clamped:
+        if self.is_clamped:
+            inner = torch.linspace(0.0, 1.0, num_control_points - self.degree + 1, device=self.device, dtype=self.dtype)
             # For setting boundary conditions, the first and last knot points should be repeated degree+1 times.
-            self.knots = jnp.pad(
-                jnp.linspace(0.0, 1.0, self.num_control_points - self.degree + 1),
-                (self.degree, self.degree),
-                mode="edge",
-            )
-        else:
-            self.knots = jnp.linspace(0.0, 1.0, self.num_knots)
+            left = inner[0].repeat(self.degree)
+            right = inner[-1].repeat(self.degree)
+            self.knots = torch.cat([left, inner, right])
 
-        # Evaluate B-spline bases and derivatives at all phase points
-        self.ss = jnp.linspace(0.0, 1.0, self.num_phase_points)
+        else:
+            self.knots = torch.linspace(0, 1, self.num_knots, device=self.device, dtype=self.dtype)
+
+        # The basis itself is defined on [0, 1). We nevertheless include phase 1
+        # in the sampled trajectory grid so it aligns with the final time sample;
+        # the clamped final row is filled with the polynomial's left limit below.
+        self.ss = torch.linspace(0, 1, self.num_phase_points, device=self.device, dtype=self.dtype)
 
         # Store basis and derivatives matrices evaluated at all phase points
-        def f_aux(s: jnp.ndarray) -> jnp.ndarray:
+        def f_aux(s: torch.Tensor) -> torch.Tensor:
             return bspline_basis_at_s(s, self.knots, self.degree)
 
-        self.B = jax.vmap(f_aux)(self.ss)
-        self.dB_ds = jax.vmap(jax.jacrev(f_aux))(self.ss)
-        self.d2B_ds2 = jax.vmap(jax.jacrev(jax.jacrev(f_aux)))(self.ss)
-        self.d3B_ds3 = jax.vmap(jax.jacrev(jax.jacrev(jax.jacrev(f_aux))))(self.ss)
+        self.B = tf.vmap(f_aux)(self.ss)
 
-        # There is a discontinuity at the last knot point (s=1), so derivatives from
-        # automatic differentiation are not well defined. We set them manually.
-        # https://github.com/pkicki/cnp-b/blob/dd96d2c2e036613f52d170e6a876e9771b593bff/utils/bspline.py
-        # TODO - review this part of the code
-        if is_clamped:
-            M = self.num_knots_intervals - 2 * self.degree
+        # For derivatives above the polynomial degree, torch.func can return an
+        # expanded zero tensor whose columns share storage (that is, stride 0).
+        # Materialize the results because clamped splines overwrite their endpoint
+        # rows below.
+        self.dB_ds = tf.vmap(tf.jacrev(f_aux))(self.ss).clone()
+        self.d2B_ds2 = tf.vmap(tf.jacrev(tf.jacrev(f_aux)))(self.ss).clone()
+        self.d3B_ds3 = tf.vmap(tf.jacrev(tf.jacrev(tf.jacrev(f_aux))))(self.ss).clone()
 
-            # B (last row)
-            self.B = self.B.at[-1, -1].set(1.0)
+        if self.is_clamped:
 
-            # dB_ds (last 2 cols): [ -d, +d ] * M
-            if self.degree >= 1:
-                # TODO - check coefficients...
-                coeff1 = M * self.degree
-                self.dB_ds = self.dB_ds.at[-1, -2].set(-coeff1)
-                self.dB_ds = self.dB_ds.at[-1, -1].set(+coeff1)
+            def f_right_limit(s: torch.Tensor) -> torch.Tensor:
+                return bspline_basis_at_s(s, self.knots, self.degree, _extend_right_endpoint=True)
 
-            # d2B_ds2 (last 3 cols): [ +1, -2, +1 ] * d(d-1) * M^2
-            if self.degree >= 2:
-                # TODO - check coefficients...
-                coeff2 = (M**2) * self.degree * (self.degree - 1)
-                self.d2B_ds2 = self.d2B_ds2.at[-1, -3].set(1 / 2 * coeff2)
-                self.d2B_ds2 = self.d2B_ds2.at[-1, -2].set(-3 / 2 * coeff2)
-                self.d2B_ds2 = self.d2B_ds2.at[-1, -1].set(+coeff2)
-
-            # d3B_ds3 (last 4 cols): [ -1, +3, -3, +1 ] * d(d-1)(d-2) * M^3
-            if self.degree >= 3:
-                # TODO - is missing (self.degree - 1)? Check coefficients...
-                coeff3 = (M**3) * self.degree * (self.degree - 2)
-                self.d3B_ds3 = self.d3B_ds3.at[-1, -1].set(6 * coeff3)
-                self.d3B_ds3 = self.d3B_ds3.at[-1, -2].set(-10.5 * coeff3)
-                self.d3B_ds3 = self.d3B_ds3.at[-1, -3].set(5.5 * coeff3)
-                self.d3B_ds3 = self.d3B_ds3.at[-1, -4].set(-1.0 * coeff3)
+            # Do not evaluate the half-open basis at phase 1. Instead, evaluate
+            # the polynomial selected by the final non-empty knot span and let
+            # autograd derive its exact one-sided value and derivatives. This
+            # works for arbitrary knot spacing and avoids uniform-knot stencils.
+            right_endpoint = self.knots[-1]
+            self.B[-1] = f_right_limit(right_endpoint)
+            self.dB_ds[-1] = tf.jacrev(f_right_limit)(right_endpoint)
+            self.d2B_ds2[-1] = tf.jacrev(tf.jacrev(f_right_limit))(right_endpoint)
+            self.d3B_ds3[-1] = tf.jacrev(tf.jacrev(tf.jacrev(f_right_limit)))(right_endpoint)
 
 
 class BsplineBasisClamped(BsplineBasis):
@@ -158,4 +175,4 @@ class BsplineBasisClamped(BsplineBasis):
 
 if __name__ == "__main__":
     bspline = BsplineBasis(degree=5, num_control_points=12, num_phase_points=1024)
-    bspline = BsplineBasisClamped(degree=3, num_control_points=8, num_phase_points=248)
+    bspline = BsplineBasisClamped(degree=3, num_control_points=9, num_phase_points=248)

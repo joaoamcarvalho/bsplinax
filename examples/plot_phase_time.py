@@ -1,9 +1,9 @@
 from matplotlib import pyplot as plt
 
-from bsplinax.phase_time import PhaseTimeLinear, PhaseTimeParabola
+from bsplinax.phase_time import PhaseTimeLinear, PhaseTimeParabola, PhaseTimeExponentialDecay
 
 if __name__ == "__main__":
-    for phase_time_cls in [PhaseTimeLinear, PhaseTimeParabola]:
+    for phase_time_cls in [PhaseTimeLinear, PhaseTimeParabola, PhaseTimeExponentialDecay]:
         phase_time = phase_time_cls(total_duration=3.0, num_time_points=512)
 
         fig, axs = plt.subplots(figsize=(16, 4), nrows=1, ncols=5, squeeze=False)

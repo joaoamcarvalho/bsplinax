@@ -1,41 +1,60 @@
 import abc
+from typing import Optional
 
-import jax
-import jax.numpy as jnp
+import torch
+import torch.func as tf
 
 
-@jax.jit
-def convert_r_to_t(r: jnp.ndarray) -> jnp.ndarray:
+def convert_r_to_t(r: torch.Tensor) -> torch.Tensor:
     """Trapezoidal integration of dt(s) = 1/r(s) * ds, with r(s)=ds/dt(s) and ds = 1/N.
     Produces t[0]=0 and cumulative times at each sample.
     """
     n = r.shape[0]
     if n == 1:
-        return jnp.zeros_like(r)
+        return torch.zeros_like(r)
 
-    dt = 1.0 / r / n  # dt_k at each sample
+    # ensure float math
+    n_f = float(n)
+    dt = 1.0 / r / n_f  # dt_k at each sample
     # Increments between consecutive samples using central (trapezoidal) rule
     increments = 0.5 * (dt[:-1] + dt[1:])  # length n-1
-    t = jnp.concatenate([jnp.zeros_like(dt[:1]), jnp.cumsum(increments)], axis=-1)  # length n
+    t = torch.cat([torch.zeros_like(dt[:1]), torch.cumsum(increments, dim=-1)], dim=-1)  # length n
     return t
 
 
 class PhaseTime(abc.ABC):
-    def __init__(self, total_duration: float = 5.0, num_time_points: int = 248, **kwargs):  # seconds
-        self.total_duration = total_duration
-        self.num_time_points = num_time_points
+    def __init__(
+        self,
+        total_duration: float = 5.0,
+        num_time_points: int = 248,
+        device: Optional[torch.device] = None,
+        dtype: torch.dtype = torch.float32,
+        *args,
+        **kwargs,
+    ):
+        """
+        total_duration: desired trajectory time T
+        num_time_points: number of phase/time samples N
+        device, dtype: torch device/dtype for tensors
+        """
+        super().__init__()
+        self.total_duration = float(total_duration)
+        self.num_time_points = int(num_time_points)
+        self.device = device or torch.device("cpu")
+        self.dtype = dtype
 
         # phase variable
-        self.ss = jnp.linspace(0.0, 1.0, num_time_points)
-        self.ds = 1.0 / num_time_points
+        self.ss = torch.linspace(0.0, 1.0, self.num_time_points, device=self.device, dtype=self.dtype)
+        self.ds = 1.0 / float(self.num_time_points)
 
         self.ratio = 1.0
+        # scale r(s) so integrated time matches total_duration
         # Given r(s)=ds/dt(s), we want t_1 = T (trajectory duration)
         # But t_1 = \int_{0}^{1} dt/ds(s) ds = \int_{0}^{1} 1/r(s) ds = T_tmp
         # Adjust r(s) such that T_tmp = T
         rs_tmp = self.r_fn(self.ss)
-        T_tmp = convert_r_to_t(rs_tmp)[-1]
-        self.ratio = T_tmp / self.total_duration
+        T_tmp = convert_r_to_t(rs_tmp)[-1].item()
+        self.ratio = T_tmp / float(self.total_duration)
 
         # r(s)
         self.r = self._r_fn(self.ss)
@@ -43,27 +62,27 @@ class PhaseTime(abc.ABC):
         self.r_inv = 1.0 / self.r
 
         # derivatives wrt s
-        self.dr_ds = jax.vmap(jax.jacrev(self._r_fn))(self.ss)
-        self.d2r_ds2 = jax.vmap(jax.jacrev(jax.jacrev(self._r_fn)))(self.ss)
+        self.dr_ds = tf.vmap(tf.jacrev(self._r_fn))(self.ss)
+        self.d2r_ds2 = tf.vmap(tf.jacrev(tf.jacrev(self._r_fn)))(self.ss)
 
         # time variable
         self.tt = convert_r_to_t(self.r)
 
-    def _r_fn(self, s: jnp.ndarray) -> jnp.ndarray:
+    def _r_fn(self, s: torch.Tensor) -> torch.Tensor:
         """Implements r(s) = ds/dt as a function of s, and corrects it to match the desired duration."""
-        return self.ratio * self.r_fn(s)
+        return (self.ratio * self.r_fn(s)).to(device=self.device, dtype=self.dtype)
 
     @abc.abstractmethod
-    def r_fn(self, s: jnp.ndarray) -> jnp.ndarray:
-        """Implements r(s) = ds/dt as a function of s."""
+    def r_fn(self, s: torch.Tensor) -> torch.Tensor:
+        """Implements r(s) = ds/dt as a function of s. Accepts tensor s (vector or scalar)."""
         raise NotImplementedError
 
-    def phi_s(self, s: jnp.ndarray) -> jnp.ndarray:
-        r""" t = \phi(s)"""
+    def phi_s(self, s: torch.Tensor) -> torch.Tensor:
+        r"""t = \phi(s)"""
         raise NotImplementedError
 
-    def phi_inv_t(self, t: jnp.ndarray) -> jnp.ndarray:
-        r"""S = \phi^{-1}(t)"""
+    def phi_inv_t(self, t: torch.Tensor) -> torch.Tensor:
+        r"""s = \phi^{-1}(t)"""
         raise NotImplementedError
 
 
@@ -72,14 +91,18 @@ class PhaseTimeLinear(PhaseTime):
     Phase and time evolving linearly with t = phi(s) = s * T, with T being the total duration.
     """
 
-    def r_fn(self, s: jnp.ndarray) -> jnp.ndarray:
-        return jnp.ones_like(s) / self.total_duration
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
 
-    def phi_s(self, s: jnp.ndarray) -> jnp.ndarray:
-        return s * self.total_duration
+    def r_fn(self, s: torch.Tensor) -> torch.Tensor:
+        # r(s) = ds/dt = 1 / T  (works for scalar or vector s)
+        return torch.ones_like(s, device=self.device, dtype=self.dtype) / float(self.total_duration)
 
-    def phi_inv_t(self, t: jnp.ndarray) -> jnp.ndarray:
-        return t / self.total_duration
+    def phi_s(self, s: torch.Tensor) -> torch.Tensor:
+        return s * float(self.total_duration)
+
+    def phi_inv_t(self, t: torch.Tensor) -> torch.Tensor:
+        return t / float(self.total_duration)
 
 
 class PhaseTimeParabola(PhaseTime):
@@ -87,19 +110,101 @@ class PhaseTimeParabola(PhaseTime):
     Prevents the velocity and acceleration changing abruptly at the start and end of the trajectory.
     """
 
-    def __init__(self, c1: float = -5.0, c2: float = 1.0, **kwargs):
+    def __init__(self, c1: float = -5.0, c2: float = 1.0, *args, **kwargs):
         assert c1 < 0, "c1 must be less than 0"
         assert 0 < c2 <= 1.0, "c2 must be between 0 and 1"
-        self.c1 = c1
-        self.c2 = c2
-        super().__init__(**kwargs)
+        self.c1 = float(c1)
+        self.c2 = float(c2)
+        super().__init__(*args, **kwargs)
 
-    def r_fn(self, s: jnp.ndarray) -> jnp.ndarray:
-        return self.c1 * s * (s - 1) + 1 / (self.c2 * self.total_duration)
+    def r_fn(self, s: torch.Tensor) -> torch.Tensor:
+        # c1 * s * (s - 1) + 1/(c2*T)
+        # works for vector or scalar s
+        return (self.c1 * s * (s - 1.0) + 1.0 / (self.c2 * float(self.total_duration))).to(
+            device=self.device, dtype=self.dtype
+        )
+
+    # Optionally implement phi_s and phi_inv_t; they require integrating/inverting phi(s).
+    # For now, leave them unimplemented if not needed.
+
+class PhaseTimeExponentialDecay(PhaseTime):
+    r"""Exponential-decay phase with no offset (a = 0), decay_rate k fixed.
+
+    Base (unscaled) profile:
+        r0(s) = exp(-k * s)
+
+    The PhaseTime base class computes:
+        ratio = T_tmp / total_duration
+    and _r_fn returns ratio * r0(s). Therefore phi(s) and phi_inv_t account
+    for that scaling (phi(s) = (1/ratio) * I(s) where I(s) is the integral
+    of 1/r0).
+    """
+
+    def __init__(self, decay_rate: float = 3.0, *args, **kwargs):
+        """
+        decay_rate: fixed k >= 0 (no solver).
+        *args/**kwargs forwarded to PhaseTime (total_duration, num_time_points, device, dtype).
+        """
+        assert decay_rate >= 0.0, "decay_rate must be non-negative"
+        self.k = float(decay_rate)
+        super().__init__(*args, **kwargs)
+
+    def r_fn(self, s: torch.Tensor) -> torch.Tensor:
+        """r0(s) = exp(-k s). Works for vector or scalar s."""
+        return torch.exp(-self.k * s)
+
+    def phi_s(self, s: torch.Tensor) -> torch.Tensor:
+        """t = phi(s) = (1/ratio) * I(s), where I(s) = ∫_0^s 1/r0(u) du.
+
+        For a=0: I(s) = ∫_0^s e^{k u} du = (e^{k s} - 1)/k  (k != 0),
+        or I(s) = s when k == 0.
+        """
+        
+        base = (torch.exp(self.k * s) - 1.0) / self.k
+        return base / float(self.ratio)
+
+    def phi_inv_t(self, t: torch.Tensor) -> torch.Tensor:
+        """s = phi^{-1}(t).
+        Let t_scaled = ratio * t = I(s).
+        For k != 0: I(s) = (e^{k s} - 1)/k  => s = (1/k) * ln(1 + k * t_scaled).
+        For k == 0: I(s) = s => s = t_scaled.
+        """
+        
+        t_scaled = float(self.ratio) * t  # this equals I(s)
+        inner = 1.0 + self.k * t_scaled
+        return torch.log(inner) / self.k
 
 
 if __name__ == "__main__":
-    rs = jnp.ones(248) / 5.0
+    # simple smoke tests
+    rs = torch.ones(248, dtype=torch.float32) / 5.0
     t = convert_r_to_t(rs)
+    print("t.shape:", t.shape, "t[-1]:", float(t[-1].item()))
+
     phase_time_linear = PhaseTimeLinear(total_duration=5.0, num_time_points=1024)
+    print("Linear: r[0:5]:", phase_time_linear.r[:5].cpu().numpy(), "tt[-1]:", float(phase_time_linear.tt[-1].item()))
+
     phase_time_parabola = PhaseTimeParabola(trajectory_duration=5.0, num_time_points=1024)
+    print(
+        "Parabola: r[0:5]:",
+        phase_time_parabola.r[:5].cpu().numpy(),
+        "tt[-1]:",
+        float(phase_time_parabola.tt[-1].item()),
+    )
+    
+    # Exponential decay smoke test
+    phase_time_exp = PhaseTimeExponentialDecay(decay_rate=3.0, total_duration=5.0, num_time_points=1024)
+    print(
+        "Exponential: r[0:5]:",
+        phase_time_exp.r[:5].cpu().numpy(),
+        "tt[-1]:",
+        float(phase_time_exp.tt[-1].item()),
+    )
+
+    # test phi_s/phi_inv_t consistency (few sample points)
+    s_samples = torch.tensor([0.0, 0.25, 0.5, 0.75, 1.0], dtype=torch.float32)
+    t_from_s = phase_time_exp.phi_s(s_samples)
+    s_recovered = phase_time_exp.phi_inv_t(t_from_s)
+    print("s_samples:", s_samples.numpy())
+    print("t_from_s:", t_from_s.detach().cpu().numpy())
+    print("s_recovered:", s_recovered.detach().cpu().numpy())

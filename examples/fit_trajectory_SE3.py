@@ -2,8 +2,10 @@ import jax
 import jax.numpy as jnp
 import scipy
 from matplotlib import pyplot as plt
+import jaxlie as jl
 
-from bsplinax.movement_primitive import BsplineMP, Trajectory
+from bsplinax.movement_primitive import BsplineMPSO3R3, TrajectorySE3
+from examples.plot_bspline_SO3R3 import make_noisy_pointing_rotations
 
 if __name__ == "__main__":
     """
@@ -14,43 +16,58 @@ if __name__ == "__main__":
     freq_sampling = 10  # Hz
     num_sampled_points = int(total_duration * freq_sampling)
     tt_sampling = jnp.linspace(0, total_duration, num_sampled_points)
-    q_t_data_raw = jnp.repeat(jnp.linspace(0, 1, num_sampled_points)[:, None], 2, axis=-1)
-    q_t_data_raw = q_t_data_raw.at[:, 1].set(jnp.sin(q_t_data_raw[:, 0] * 2 * jnp.pi) * 0.5 + 0.5)
-    # add some noise to dof
-    q_t_data_raw = q_t_data_raw.at[:, 0].set(
-        q_t_data_raw[:, 0] + 0.01 * jax.random.normal(jax.random.PRNGKey(0), q_t_data_raw[:, 0].shape)
-    )
-    q_t_data_raw = q_t_data_raw.at[:, 1].set(
-        q_t_data_raw[:, 1] + 0.05 * jax.random.normal(jax.random.PRNGKey(0), q_t_data_raw[:, 1].shape)
+
+    translation_data_raw = jnp.linspace(jnp.zeros(3), jnp.ones(3), num_sampled_points)
+
+    rot_init = jl.SO3.identity()
+    rot_target_v = jnp.array([0.0, 0.0, 5 / 6 * jnp.pi])
+    rot_target = jl.SO3.exp(rot_target_v)
+    key = jax.random.PRNGKey(0)
+    rotation_data_raw = make_noisy_pointing_rotations(
+        key, rot_init=rot_init, rot_target=rot_target, n=num_sampled_points, noise_rad=0.5
     )
     # Smooth with a savgol filter
-    q_t_data_raw = scipy.signal.savgol_filter(q_t_data_raw, window_length=5, polyorder=2, axis=0)
-    # Get finite difference velocities
-    dq_dt_data_raw = jnp.gradient(q_t_data_raw, tt_sampling, axis=0)
+    rotation_data_aa = scipy.signal.savgol_filter(rotation_data_raw.log(), window_length=5, polyorder=2, axis=0)
 
     # Interpolate to desired number of points
     num_phase_points = 512
-    ss_raw = jnp.linspace(0.0, 1.0, q_t_data_raw.shape[0])
+    ss_raw = jnp.linspace(0.0, 1.0, rotation_data_aa.shape[0])
     ss_interp = jnp.linspace(0.0, 1.0, num_phase_points)
     vmap_jnp_interp = jax.vmap(lambda col: jnp.interp(ss_interp, ss_raw, col))
-    q_t_data = vmap_jnp_interp(q_t_data_raw.T).T
-    dq_dt_data = vmap_jnp_interp(dq_dt_data_raw.T).T
-    traj_data = Trajectory(q=q_t_data, dq=dq_dt_data)
+    translation_data = vmap_jnp_interp(translation_data_raw.T).T
+    rotation_data_aa = vmap_jnp_interp(rotation_data_aa.T).T
+    rotation_data = jl.SO3.exp(rotation_data_aa)
+
+    H_data = jl.SE3.from_rotation_and_translation(rotation_data, translation_data)
+    traj_data = TrajectorySE3(H=H_data)
+
+    H_initial = jax.tree_util.tree_map(lambda x: x[0], H_data)
+    H_final = jax.tree_util.tree_map(lambda x: x[-1], H_data)
 
     # Fit control points to data (position and velocity) in phase space
-    bmp = BsplineMP(degree=3, num_control_points=16, num_phase_points=num_phase_points, total_duration=total_duration)
-    B = jnp.concatenate([bmp.bspline_basis.B, bmp.bspline_basis.dB_ds], axis=0)
-    p_dp = jnp.concatenate([traj_data.q, traj_data.dq / bmp.phase_time.r[:, None]], axis=0)
-    control_points = jnp.linalg.lstsq(B, p_dp, rcond=None)[0]
-    bmp.set_control_points(control_points)
-    q_initial = traj_data.q[0]
-    q_final = traj_data.q[-1]
-    dq_dt_initial = traj_data.dq[0]
-    dq_dt_final = traj_data.dq[-1]
-    bmp.set_boundary_conditions(
-        q_initial=q_initial, q_final=q_final, dq_dt_initial=dq_dt_initial, dq_dt_final=dq_dt_final
+    # Note that the velocities were estimated via finite differences, and not measured directly.
+    # Therefore, using velocities for fitting is mainly acting as a regularizer to get smoother results.
+    bmp = BsplineMPSO3R3(
+        degree=3,
+        num_control_points=16,
+        num_phase_points=num_phase_points,
+        total_duration=total_duration,
+        rotation_representation="6d",
     )
+    control_points = bmp.fit_to_trajectory(
+        trajectory=traj_data,
+        H_initial=H_initial,
+        H_final=H_final,
+    )
+
+    # Reconstruction error
     traj_pred = bmp.get_trajectory()
+    mse_translation = jnp.mean((traj_data.H.translation() - traj_pred.H.translation()) ** 2)
+    mse_orientation = jnp.mean((traj_data.H.rotation().inverse().multiply(traj_pred.H.rotation()).log()) ** 2)
+
+    print(f"Reconstruction MSE - translation: {mse_translation:.6f}, orientation: {mse_orientation:.6f}")
+
+    exit()
 
     # Plot data and fitted B-spline
     # In 2D space

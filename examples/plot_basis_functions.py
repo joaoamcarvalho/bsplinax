@@ -1,7 +1,9 @@
+from bsplinax.utils import to_jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
 
 from bsplinax.bspline import BsplineBasis, BsplineBasisClamped
+
 
 if __name__ == "__main__":
     for bspline_class in [BsplineBasis, BsplineBasisClamped]:
@@ -16,7 +18,7 @@ if __name__ == "__main__":
                 for i in range(B.shape[-1]):
                     ax.plot(ss, B[:, i])
                 # plot knots
-                ax.plot(bspline.knots, jnp.zeros_like(bspline.knots), "x", color="red")
+                ax.plot(bspline.knots, jnp.zeros_like(to_jax(bspline.knots)), "x", color="red")
                 for knot in bspline.knots:
                     ax.axvline(knot, color="red", linestyle="--", alpha=0.3)
                 ax.set_title(f"d^{j}B/ds^{j}", fontsize=10)

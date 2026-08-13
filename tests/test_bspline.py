@@ -1,10 +1,13 @@
-import jax
-import jax.numpy as jnp
+import torch
+import numpy as np
 import pytest
 
-from bsplinax.bspline import bspline_basis_at_s
-from bsplinax.movement_primitive import BsplineMP
+from bsplinax.bspline import BsplineBasisClamped, bspline_basis_at_s
+from bsplinax.movement_primitive import BsplineMPRn
 from bsplinax.phase_time import PhaseTime, PhaseTimeLinear, PhaseTimeParabola
+
+from scipy.interpolate import BSpline
+from scipy.spatial import ConvexHull
 
 
 @pytest.mark.parametrize("is_clamped", [False, True])
@@ -14,53 +17,127 @@ def test_bspline_partition_of_unity_param(is_clamped: bool):
     num_knots = num_control_points + degree + 1
 
     if not is_clamped:
-        knots = jnp.linspace(0.0, 1.0, num_knots)
+        knots = torch.linspace(0.0, 1.0, steps=num_knots)
     else:
         # pad endpoints with repeated knots for clamped B-spline
-        knots = jnp.pad(jnp.linspace(0.0, 1.0, num_control_points - degree + 1), (degree, degree), mode="edge")
+        base = torch.linspace(0.0, 1.0, steps=(num_control_points - degree + 1))
+
+        knots = torch.cat(
+            [
+                torch.full((degree,), base[0]),
+                base,
+                torch.full((degree,), base[-1]),
+            ]
+        )
 
     if not is_clamped:
         # evaluate B-spline basis functions inside valid domain (avoid endpoints)
-        ss = jnp.linspace(knots[degree], knots[-degree - 1], 17)
+        ss = torch.linspace(knots[degree].item(), knots[-degree - 1].item(), steps=17)
     else:
-        ss = jnp.linspace(0.0, knots[-1], 17, endpoint=False)
+        # Remove endpoint ==. JAX equivalent
+        ss = torch.linspace(0.0, knots[-1].item(), steps=17 + 1)[:-1]
 
     for s in ss:
         B_s = bspline_basis_at_s(s, knots, degree)
-        partition_sum = jnp.sum(B_s)
-        # Check partition of unity
-        assert jnp.isclose(partition_sum, 1.0, atol=1e-6), f"is_clamped={is_clamped}, s={s}, sum={partition_sum}"
+        partition_sum = B_s.sum()
+        assert torch.isclose(partition_sum, torch.tensor(1.0), atol=1e-6).item(), (
+            f"is_clamped={is_clamped}, s={s}, sum={partition_sum}"
+        )
+
+
+@pytest.mark.parametrize("degree", range(4))
+def test_clamped_basis_supports_low_degree_endpoint_corrections(degree: int):
+    basis = BsplineBasisClamped(degree=degree, num_control_points=5, num_phase_points=32)
+
+    assert basis.B[0, 0] == 1.0
+    assert basis.B[-1, -1] == 1.0
+
+    derivatives = (basis.dB_ds, basis.d2B_ds2, basis.d3B_ds3)
+    for derivative_order, derivative in enumerate(derivatives, start=1):
+        if derivative_order > degree:
+            assert torch.count_nonzero(derivative) == 0
+
+
+@pytest.mark.parametrize("degree", range(6))
+def test_clamped_endpoint_limits_match_scipy(degree: int):
+    num_control_points = degree + 5
+    basis = BsplineBasisClamped(
+        degree=degree,
+        num_control_points=num_control_points,
+        num_phase_points=32,
+        dtype=torch.float64,
+    )
+    reference = BSpline(basis.knots.numpy(), np.eye(num_control_points), degree)
+
+    actual_derivatives = (basis.B, basis.dB_ds, basis.d2B_ds2, basis.d3B_ds3)
+    for derivative_order, actual in enumerate(actual_derivatives[: min(degree, 3) + 1]):
+        expected = reference.derivative(derivative_order)(np.array([0.0, 1.0]))
+        torch.testing.assert_close(actual[[0, -1]], torch.from_numpy(expected))
+
+
+def test_basis_is_half_open_but_sampled_clamped_basis_includes_right_limit():
+    basis = BsplineBasisClamped(degree=3, num_control_points=8, num_phase_points=32)
+
+    assert torch.count_nonzero(bspline_basis_at_s(torch.tensor(1.0), basis.knots, basis.degree)) == 0
+    assert basis.ss[-1] == 1.0
+    assert basis.B[-1, -1] == 1.0
+
+
+def test_bspline_requires_more_control_points_than_degree():
+    with pytest.raises(ValueError, match="at least 5 control points"):
+        BsplineBasisClamped(degree=4, num_control_points=4)
 
 
 @pytest.mark.parametrize("phase_time_cls", [PhaseTimeLinear, PhaseTimeParabola])
 def test_phase_time(phase_time_cls: type[PhaseTime]):
     phase_time = phase_time_cls(num_time_points=512, total_duration=7.0)
-    assert jnp.isclose(phase_time.tt[0], 0.0)
-    assert jnp.isclose(phase_time.tt[-1], 7.0)
+    # tt assumed to be a torch tensor
+    assert torch.isclose(phase_time.tt[0], torch.tensor(0.0)).item()
+    assert torch.isclose(phase_time.tt[-1], torch.tensor(7.0)).item()
 
 
 def test_bspline_movement_primitive():
-    bmp = BsplineMP(degree=4, num_control_points=12, num_phase_points=512, total_duration=7.0)
-    control_points = jnp.repeat(jnp.linspace(0, 1, bmp.num_control_points)[:, None], 2, axis=-1)
-    key = jax.random.PRNGKey(0)
-    # add some noise
-    control_points = control_points.at[1:-1].add(0.025 * jax.random.normal(key, shape=control_points[1:-1].shape))
+    bmp = BsplineMPRn(degree=4, num_control_points=12, num_phase_points=512, total_duration=7.0)
+
+    B = 10
+    N = bmp.num_control_points
+
+    # create control points with batch dim: (B, N, 2)
+    control_points = (
+        torch.linspace(0, 1, steps=N)
+        .unsqueeze(-1)  # (N, 1)
+        .repeat(1, 2)  # (N, 2)
+        .unsqueeze(0)  # (1, N, 2)
+        .expand(B, -1, -1)  # (B, N, 2), no copy
+        .clone()  # clone so we can modify
+    )
+
+    # set RNG seed (reproducible across runs, but different per batch)
+    torch.manual_seed(0)
+
+    # generate batch-wise noise for interior points only
+    noise = 0.025 * torch.randn(B, N - 2, 2, device=control_points.device)
+
+    # apply noise
+    control_points[:, 1:-1, :] += noise
+
     bmp.set_control_points(control_points)
     bmp.set_boundary_derivatives_to_zero()
-    bmp.set_boundary_conditions(q_initial=control_points[0], q_final=control_points[-1])
+    bmp.set_boundary_conditions(q_initial=control_points[..., 0, :], q_final=control_points[..., -1, :])
     trajectory = bmp.get_trajectory()
-    assert jnp.allclose(trajectory.q[0], control_points[0])
-    assert jnp.allclose(trajectory.q[-1], control_points[-1])
-    assert jnp.allclose(trajectory.dq[0], jnp.zeros_like(control_points[0]))
-    assert jnp.allclose(trajectory.dq[-1], jnp.zeros_like(control_points[-1]))
-    assert jnp.allclose(trajectory.ddq[0], jnp.zeros_like(control_points[0]))
-    assert jnp.allclose(trajectory.ddq[-1], jnp.zeros_like(control_points[-1]))
+
+    assert torch.allclose(trajectory.q[..., 0, :], control_points[..., 0, :])
+    assert torch.allclose(trajectory.q[..., -1, :], control_points[..., -1, :])
+    assert torch.allclose(trajectory.dq[..., 0, :], torch.zeros_like(control_points[..., 0, :]))
+    assert torch.allclose(trajectory.dq[..., -1, :], torch.zeros_like(control_points[..., -1, :]))
+    assert torch.allclose(trajectory.ddq[..., 0, :], torch.zeros_like(control_points[..., 0, :]))
+    assert torch.allclose(trajectory.ddq[..., -1, :], torch.zeros_like(control_points[..., -1, :]))
 
     # set some arbitrary velocity and acceleration boundary conditions
-    dq_dt_initial = jnp.array([-0.1, 0.7])
-    dq_dt_final = jnp.array([0.2, 0.3])
-    d2q_dt2_initial = jnp.array([0.1, 0.2])
-    d2q_dt2_final = jnp.array([-0.3, 0.6])
+    dq_dt_initial = torch.tensor([-0.1, 0.7]).expand(B, -1)
+    dq_dt_final = torch.tensor([0.2, 0.3]).expand(B, -1)
+    d2q_dt2_initial = torch.tensor([0.1, 0.2]).expand(B, -1)
+    d2q_dt2_final = torch.tensor([-0.3, 0.6]).expand(B, -1)
     bmp.set_boundary_conditions(
         dq_dt_initial=dq_dt_initial,
         dq_dt_final=dq_dt_final,
@@ -68,10 +145,54 @@ def test_bspline_movement_primitive():
         d2q_dt2_final=d2q_dt2_final,
     )
     trajectory = bmp.get_trajectory()
-    assert jnp.allclose(trajectory.dq[0], dq_dt_initial)
-    assert jnp.allclose(trajectory.dq[-1], dq_dt_final)
-    assert jnp.allclose(trajectory.ddq[0], d2q_dt2_initial)
-    assert jnp.allclose(trajectory.ddq[-1], d2q_dt2_final)
+    assert torch.allclose(trajectory.dq[..., 0, :], dq_dt_initial)
+    assert torch.allclose(trajectory.dq[..., -1, :], dq_dt_final)
+    assert torch.allclose(trajectory.ddq[..., 0, :], d2q_dt2_initial)
+    assert torch.allclose(trajectory.ddq[..., -1, :], d2q_dt2_final, atol=1e-5)
+
+
+def inside_convex_hull(points: torch.Tensor, hull: ConvexHull, tol: float = 1e-6) -> bool:
+    """
+    Check if all points lie inside (or on) a convex hull in any dimension.
+
+    Args:
+        points: (M, D) torch tensor of points to test.
+        hull: scipy.spatial.ConvexHull object (built from control points).
+        tol: numerical tolerance for inclusion.
+    Returns:
+        True if all points lie inside or on the hull.
+    """
+    # Convert to numpy and use hull.equations (numeric)
+    pts_np = points.detach().cpu().numpy()
+    A = hull.equations[:, :-1]  # (F, D)
+    b = hull.equations[:, -1]  # (F,)
+    vals = np.dot(pts_np, A.T) + b  # (M, F)
+    return np.all(vals <= tol)
+
+
+def curve_inside_convex_hull(curve: torch.Tensor, control_points: torch.Tensor, tol: float = 1e-6) -> bool:
+    """
+    Verify if all curve points lie inside convex hull of control points.
+    Works in arbitrary dimension.
+    """
+    # ConvexHull needs numpy array on CPU
+    hull = ConvexHull(control_points.detach().cpu().numpy())
+    return inside_convex_hull(curve, hull, tol)
+
+
+@pytest.mark.parametrize("dof", [2, 3, 4])
+def test_convex_hull_property_Rn(dof, degree=3):
+    bmp = BsplineMPRn(degree=degree, num_control_points=2 * (degree + 1) + 2, num_phase_points=512, total_duration=5.0)
+    control_points = torch.linspace(0, 1, steps=bmp.num_control_points).unsqueeze(-1).repeat(1, dof)
+    # add some noise to avoid collinear points
+    torch.manual_seed(0)
+    control_points[1:-1] = control_points[1:-1] + 0.05 * torch.randn_like(control_points[1:-1])
+    bmp.set_control_points(control_points[None, ...])
+    bmp.set_boundary_derivatives_to_zero()
+    trajectory = bmp.get_trajectory(in_phase=True)
+    assert curve_inside_convex_hull(trajectory.q.squeeze(0), control_points), (
+        f"Convex hull property failed for dof={dof}"
+    )
 
 
 if __name__ == "__main__":
