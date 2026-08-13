@@ -1,6 +1,5 @@
-from bsplinax.utils import to_jax
-import jax.numpy as jnp
 import matplotlib.pyplot as plt
+import torch
 
 from bsplinax.bspline import BsplineBasis, BsplineBasisClamped
 
@@ -10,7 +9,7 @@ if __name__ == "__main__":
         for degree, num_control_points in [(0, 5), (1, 5), (2, 5), (3, 5), (4, 8), (5, 10)]:
             fig, axs = plt.subplots(1, 4, figsize=(16, 4))
             bspline = bspline_class(degree=degree, num_control_points=num_control_points, num_phase_points=248)
-            ss = jnp.linspace(0.0, 1.0, bspline.num_phase_points)
+            ss = torch.linspace(0.0, 1.0, bspline.num_phase_points)
             for j, (ax, B) in enumerate(
                 zip(axs.flatten(), [bspline.B, bspline.dB_ds, bspline.d2B_ds2, bspline.d3B_ds3], strict=False)
             ):
@@ -18,7 +17,7 @@ if __name__ == "__main__":
                 for i in range(B.shape[-1]):
                     ax.plot(ss, B[:, i])
                 # plot knots
-                ax.plot(bspline.knots, jnp.zeros_like(to_jax(bspline.knots)), "x", color="red")
+                ax.plot(bspline.knots, torch.zeros_like(bspline.knots), "x", color="red")
                 for knot in bspline.knots:
                     ax.axvline(knot, color="red", linestyle="--", alpha=0.3)
                 ax.set_title(f"d^{j}B/ds^{j}", fontsize=10)

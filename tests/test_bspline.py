@@ -34,7 +34,7 @@ def test_bspline_partition_of_unity_param(is_clamped: bool):
         # evaluate B-spline basis functions inside valid domain (avoid endpoints)
         ss = torch.linspace(knots[degree].item(), knots[-degree - 1].item(), steps=17)
     else:
-        # Remove endpoint ==. JAX equivalent
+        # Remove the right endpoint, where the half-open basis is zero.
         ss = torch.linspace(0.0, knots[-1].item(), steps=17 + 1)[:-1]
 
     for s in ss:

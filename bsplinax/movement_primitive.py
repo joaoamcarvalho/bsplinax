@@ -12,6 +12,7 @@ from .utils import assert_batch_shape, linear_regression
 def maybe_index(x, idx):
     return None if x is None else x[idx]
 
+
 @dataclass
 class TrajectoryRn:
     q: Optional[torch.Tensor] = None
@@ -115,20 +116,13 @@ class BsplineMP:
                 middle = cp[..., 1:-1, :].clone()
                 return torch.cat([head, front_pad, middle, back_pad, tail], dim=-2)
 
-            # if isinstance(self.control_points, SE3):
-            #     self.control_points = jax.tree_util.tree_map(pad_array, self.control_points)
-            #     num_control_points = self.control_points.translation().shape[0]
-            # else:
-            #   self.control_points = pad_array(self.control_points)
-            #   num_control_points = self.control_points.shape[0]
-
             self.control_points = pad_array(self.control_points)
             num_control_points = self.control_points.shape[-2]
 
             # Don't compute basis again if it is already set for num_control_points
             if num_control_points != self.num_control_points:
                 self.bspline_basis.get_basis_functions(num_control_points)
-            
+
             self.boundary_derivatives_set = True
 
     def _get_closest_time_index(self, t: torch.Tensor) -> torch.LongTensor:
