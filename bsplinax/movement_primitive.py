@@ -12,7 +12,6 @@ from .utils import assert_batch_shape, linear_regression
 def maybe_index(x, idx):
     return None if x is None else x[idx]
 
-
 @dataclass
 class TrajectoryRn:
     q: Optional[torch.Tensor] = None
