@@ -6,6 +6,7 @@ from bsplinax.bspline import BsplineBasisClamped, bspline_basis_at_s
 from bsplinax.movement_primitive import BsplineMPRn
 from bsplinax.phase_time import PhaseTime, PhaseTimeLinear, PhaseTimeParabola
 
+from scipy.interpolate import BSpline
 from scipy.spatial import ConvexHull
 
 
@@ -55,6 +56,36 @@ def test_clamped_basis_supports_low_degree_endpoint_corrections(degree: int):
     for derivative_order, derivative in enumerate(derivatives, start=1):
         if derivative_order > degree:
             assert torch.count_nonzero(derivative) == 0
+
+
+@pytest.mark.parametrize("degree", range(6))
+def test_clamped_endpoint_limits_match_scipy(degree: int):
+    num_control_points = degree + 5
+    basis = BsplineBasisClamped(
+        degree=degree,
+        num_control_points=num_control_points,
+        num_phase_points=32,
+        dtype=torch.float64,
+    )
+    reference = BSpline(basis.knots.numpy(), np.eye(num_control_points), degree)
+
+    actual_derivatives = (basis.B, basis.dB_ds, basis.d2B_ds2, basis.d3B_ds3)
+    for derivative_order, actual in enumerate(actual_derivatives[: min(degree, 3) + 1]):
+        expected = reference.derivative(derivative_order)(np.array([0.0, 1.0]))
+        torch.testing.assert_close(actual[[0, -1]], torch.from_numpy(expected))
+
+
+def test_basis_is_half_open_but_sampled_clamped_basis_includes_right_limit():
+    basis = BsplineBasisClamped(degree=3, num_control_points=8, num_phase_points=32)
+
+    assert torch.count_nonzero(bspline_basis_at_s(torch.tensor(1.0), basis.knots, basis.degree)) == 0
+    assert basis.ss[-1] == 1.0
+    assert basis.B[-1, -1] == 1.0
+
+
+def test_bspline_requires_more_control_points_than_degree():
+    with pytest.raises(ValueError, match="at least 5 control points"):
+        BsplineBasisClamped(degree=4, num_control_points=4)
 
 
 @pytest.mark.parametrize("phase_time_cls", [PhaseTimeLinear, PhaseTimeParabola])

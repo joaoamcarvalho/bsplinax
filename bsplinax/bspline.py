@@ -13,20 +13,21 @@ def _safe_div(num: torch.Tensor, den: torch.Tensor) -> torch.Tensor:
     return (num / denom_safe) * (den != 0.0).to(num.dtype)
 
 
-def bspline_basis_at_s(s: torch.Tensor.float, knots: torch.Tensor, degree: int) -> torch.Tensor:
-    """Compute the B-spline basis function values at a given phase s.
+def bspline_basis_at_s(
+    s: torch.Tensor, knots: torch.Tensor, degree: int, *, _extend_right_endpoint: bool = False
+) -> torch.Tensor:
+    """Compute B-spline basis values on the half-open knot domain.
 
     Args:
         s (float): The phase parameter.
         knots (torch.Tensor): The knot vector.
         degree (int): The degree of the B-spline.
-        is_clamped (bool): Whether the B-spline is clamped at the boundaries.
 
     Returns:
-        torch.Tensor: The B-spline basis function values at s.
+        torch.Tensor: The B-spline basis values at ``s``. At the final knot,
+            the result is zero because knot spans are half-open.
 
     """
-
     num_knots = knots.shape[0]
     num_control_points = num_knots - degree - 1
     last_row_len = num_knots - 1
@@ -34,16 +35,21 @@ def bspline_basis_at_s(s: torch.Tensor.float, knots: torch.Tensor, degree: int) 
     dtype = knots.dtype
     device = knots.device
 
-    # ---- degree 0 basis ----
+    # Degree-zero bases are defined on half-open knot spans. For a sampled
+    # trajectory's final row only, select the final non-empty span so the
+    # recursion evaluates the polynomial's unique left limit at the last knot.
     u_left = knots[:-1]
     u_right = knots[1:]
-    B0 = ((s >= u_left) & (s < u_right)).to(dtype)
+    active_spans = (s >= u_left) & (s < u_right)
+    if _extend_right_endpoint:
+        active_spans = active_spans | ((s == knots[-1]) & (u_right == knots[-1]) & (u_left < u_right))
+    B0 = active_spans.to(dtype)
 
-    B_levels = [B0]  # store each degree level as a separate tensor
+    B_levels = [B0]
 
     idx = torch.arange(last_row_len, device=device)
 
-    # ---- Cox–de Boor recursion ----
+    # Cox–de Boor recursion
     for k in range(1, degree + 1):
         L = last_row_len - k
 
@@ -70,7 +76,6 @@ def bspline_basis_at_s(s: torch.Tensor.float, knots: torch.Tensor, degree: int) 
 
         B_levels.append(Bk)
 
-    # Last level → truncate to number of control points
     return B_levels[-1][:num_control_points].clone()
 
 
@@ -106,8 +111,11 @@ class BsplineBasis(abc.ABC):
         self.get_basis_functions(num_control_points)
 
     def get_basis_functions(self, num_control_points: int):
-        if self.is_clamped:
-            assert num_control_points >= 2, f"Got num_control_points={num_control_points}, minimum required: 2."
+        if num_control_points < self.degree + 1:
+            raise ValueError(
+                f"Got degree={self.degree} and num_control_points={num_control_points}; "
+                f"at least {self.degree + 1} control points are required."
+            )
         self.num_control_points = num_control_points
 
         # u = [u_0, ..., u_m], num_knots_intervals := m
@@ -116,12 +124,7 @@ class BsplineBasis(abc.ABC):
 
         # Build knots vector
         if self.is_clamped:
-            if self.num_control_points >= self.degree:
-                inner = torch.linspace(
-                    0.0, 1.0, num_control_points - self.degree + 1, device=self.device, dtype=self.dtype
-                )
-            else:
-                inner = torch.linspace(0.0, 1.0, 1, device=self.device, dtype=self.dtype)
+            inner = torch.linspace(0.0, 1.0, num_control_points - self.degree + 1, device=self.device, dtype=self.dtype)
             # For setting boundary conditions, the first and last knot points should be repeated degree+1 times.
             left = inner[0].repeat(self.degree)
             right = inner[-1].repeat(self.degree)
@@ -130,11 +133,13 @@ class BsplineBasis(abc.ABC):
         else:
             self.knots = torch.linspace(0, 1, self.num_knots, device=self.device, dtype=self.dtype)
 
-        # Evaluate B-spline bases and derivatives at all phase points
+        # The basis itself is defined on [0, 1). We nevertheless include phase 1
+        # in the sampled trajectory grid so it aligns with the final time sample;
+        # the clamped final row is filled with the polynomial's left limit below.
         self.ss = torch.linspace(0, 1, self.num_phase_points, device=self.device, dtype=self.dtype)
 
         # Store basis and derivatives matrices evaluated at all phase points
-        def f_aux(s: torch.Tensor.float) -> torch.Tensor:
+        def f_aux(s: torch.Tensor) -> torch.Tensor:
             return bspline_basis_at_s(s, self.knots, self.degree)
 
         self.B = tf.vmap(f_aux)(self.ss)
@@ -147,71 +152,20 @@ class BsplineBasis(abc.ABC):
         self.d2B_ds2 = tf.vmap(tf.jacrev(tf.jacrev(f_aux)))(self.ss).clone()
         self.d3B_ds3 = tf.vmap(tf.jacrev(tf.jacrev(tf.jacrev(f_aux))))(self.ss).clone()
 
-        # There is a discontinuity at the last knot point (s=1), so derivatives from
-        # automatic differentiation are not well defined. We set them manually.
-        # https://github.com/pkicki/cnp-b/blob/dd96d2c2e036613f52d170e6a876e9771b593bff/utils/bspline.py
-        # TODO - review this part of the code
         if self.is_clamped:
-            M = self.num_knots_intervals - 2 * self.degree
 
-            # zero the first and last rows entirely to avoid leftover autodiff noise
-            self.B[0, :] = 0.0
-            self.B[-1, :] = 0.0
-            self.dB_ds[0, :] = 0.0
-            self.dB_ds[-1, :] = 0.0
-            self.d2B_ds2[0, :] = 0.0
-            self.d2B_ds2[-1, :] = 0.0
-            self.d3B_ds3[0, :] = 0.0
-            self.d3B_ds3[-1, :] = 0.0
+            def f_right_limit(s: torch.Tensor) -> torch.Tensor:
+                return bspline_basis_at_s(s, self.knots, self.degree, _extend_right_endpoint=True)
 
-            # B (last row)
-            self.B[0, 0] = 1.0
-            self.B[-1, -1] = 1.0
-
-            # dB_ds (last 2 cols): [ -d, +d ] * M
-            if self.degree >= 1:
-                # TODO - check coefficients...
-                coeff1 = M * self.degree
-
-                # At s=0
-                self.dB_ds[0, 0] = -coeff1
-                self.dB_ds[0, 1] = +coeff1
-
-                # At  s=1
-                self.dB_ds[-1, -2] = -coeff1
-                self.dB_ds[-1, -1] = +coeff1
-
-            # d2B_ds2 (last 3 cols): [ +1, -2, +1 ] * d(d-1) * M^2
-            if self.degree >= 2:
-                # TODO - check coefficients...
-                coeff2 = (M**2) * self.degree * (self.degree - 1)
-
-                # At s=0
-                self.d2B_ds2[0, 0] = +coeff2
-                self.d2B_ds2[0, 1] = -2 * coeff2
-                self.d2B_ds2[0, 2] = +coeff2
-
-                # At s=1
-                self.d2B_ds2[-1, -3] = +coeff2
-                self.d2B_ds2[-1, -2] = -2 * coeff2
-                self.d2B_ds2[-1, -1] = +coeff2
-
-            # d3B_ds3 (last 4 cols): [ -1, +3, -3, +1 ] * d(d-1)(d-2) * M^3
-            if self.degree >= 3:
-                # TODO - is missing (self.degree - 1)? Check coefficients...
-                coeff3 = (M**3) * self.degree * (self.degree - 2)
-
-                # At s=0
-                self.d3B_ds3[0, 0] = -1 * coeff3
-                self.d3B_ds3[0, 1] = +3 * coeff3
-                self.d3B_ds3[0, 2] = -3 * coeff3
-                self.d3B_ds3[0, 3] = +1 * coeff3
-
-                # At s=1
-                self.d3B_ds3[-1, -4] = -1 * coeff3
-                self.d3B_ds3[-1, -3] = +3 * coeff3
-                self.d3B_ds3[-1, -2] = -3 * coeff3
-                self.d3B_ds3[-1, -1] = +1 * coeff3
+            # Do not evaluate the half-open basis at phase 1. Instead, evaluate
+            # the polynomial selected by the final non-empty knot span and let
+            # autograd derive its exact one-sided value and derivatives. This
+            # works for arbitrary knot spacing and avoids uniform-knot stencils.
+            right_endpoint = self.knots[-1]
+            self.B[-1] = f_right_limit(right_endpoint)
+            self.dB_ds[-1] = tf.jacrev(f_right_limit)(right_endpoint)
+            self.d2B_ds2[-1] = tf.jacrev(tf.jacrev(f_right_limit))(right_endpoint)
+            self.d3B_ds3[-1] = tf.jacrev(tf.jacrev(tf.jacrev(f_right_limit)))(right_endpoint)
 
 
 class BsplineBasisClamped(BsplineBasis):
