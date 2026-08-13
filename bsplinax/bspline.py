@@ -8,7 +8,7 @@ torch.set_float32_matmul_precision("high")
 
 
 def _safe_div(num: torch.Tensor, den: torch.Tensor) -> torch.Tensor:
-    """Safe division: return (num/den) but zero where den == 0 (like your JAX _safe_div)."""
+    """Return ``num / den``, with zero where ``den`` is zero."""
     denom_safe = torch.where(den == 0.0, torch.ones_like(den), den)
     return (num / denom_safe) * (den != 0.0).to(num.dtype)
 
