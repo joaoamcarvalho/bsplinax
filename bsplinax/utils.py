@@ -1,33 +1,45 @@
 import torch
 
 
-def linear_regression(A: torch.Tensor, B: torch.Tensor, rcond=None, driver=None):
+def solve_least_squares(A: torch.Tensor, B: torch.Tensor, rcond=None, driver=None) -> torch.Tensor:
+    """Return a finite least-squares solution of ``A @ x = B``.
+
+    The requested ``rcond`` and ``driver`` are honored. If the primary solve
+    fails or produces non-finite values, an SVD solve is attempted on CPU.
     """
-    Minimal-norm solution of A * x = B
-    Use torch.linalg.lstsq on GPU if A is well-defined
-    else try on CPU with SVD method
-    """
+    primary_error = None
+    try:
+        solution = torch.linalg.lstsq(A, B, rcond=rcond, driver=driver).solution
+        if bool(torch.all(torch.isfinite(solution))):
+            return solution
+    except RuntimeError as error:
+        primary_error = error
 
-    # Try cuda
+    try:
+        fallback = torch.linalg.lstsq(A.cpu(), B.cpu(), rcond=rcond, driver="gelsd").solution
+    except RuntimeError as error:
+        if primary_error is not None:
+            raise RuntimeError("Both primary and fallback least-squares solves failed") from error
+        raise
 
-    # Minimal-norm solution of A * x = B
-    # Use QR, assume A is full rank
-    x = torch.linalg.lstsq(A, B, rcond=None, driver="gels").solution
-
-    # fallback to cpu with SVD
-    if torch.isnan(x).any() or torch.isinf(x).any():
-        device = x.device
-        # fallback to SVD in this case as A_sub is ill-defined
-        x = torch.linalg.lstsq(A.cpu(), B.cpu(), rcond=None, driver="gelsd").solution
-        assert not torch.isnan(x).any() or torch.isinf(x).any(), "torch lstq is causing Nans or infs"
-        x = x.to(device)
-    return x
+    if not bool(torch.all(torch.isfinite(fallback))):
+        raise RuntimeError("Least-squares solve produced non-finite values")
+    return fallback.to(A.device)
 
 
-def assert_batch_shape(name: str, x: torch.Tensor, batch_shape):
-    """
-    Checks whether leading dimensions matches the batch shape
-    """
-    assert tuple(x.shape[: len(batch_shape)]) == batch_shape, (
-        f"{name} batch dims {x.shape[: len(batch_shape)]} do not match the batch_shape {batch_shape}"
-    )
+def linear_regression(A: torch.Tensor, B: torch.Tensor, rcond=None, driver=None) -> torch.Tensor:
+    """Compatibility alias for :func:`solve_least_squares`."""
+    return solve_least_squares(A, B, rcond=rcond, driver=driver)
+
+
+def validate_batch_shape(name: str, x: torch.Tensor, batch_shape) -> None:
+    """Validate that the leading dimensions of ``x`` match ``batch_shape``."""
+    actual = tuple(x.shape[: len(batch_shape)])
+    expected = tuple(batch_shape)
+    if actual != expected:
+        raise ValueError(f"{name} batch dims {actual} do not match the batch_shape {expected}")
+
+
+def assert_batch_shape(name: str, x: torch.Tensor, batch_shape) -> None:
+    """Compatibility alias for :func:`validate_batch_shape`."""
+    validate_batch_shape(name, x, batch_shape)

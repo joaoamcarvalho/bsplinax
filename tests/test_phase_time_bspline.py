@@ -1,7 +1,13 @@
 import pytest
 import torch
 
-from bsplinax.phase_time import PhaseTimeBspline, convert_r_to_t
+from bsplinax.phase_time import (
+    PhaseTimeBspline,
+    PhaseTimeExponentialDecay,
+    PhaseTimeParabola,
+    convert_r_to_t,
+    integrate_phase_rate,
+)
 
 
 def test_convert_constant_phase_rate_to_time():
@@ -10,6 +16,55 @@ def test_convert_constant_phase_rate_to_time():
     time = convert_r_to_t(rate)
 
     torch.testing.assert_close(time, torch.linspace(0.0, 2.0, 101, dtype=torch.float64))
+
+
+@pytest.mark.parametrize(
+    "phase_time",
+    [
+        PhaseTimeParabola(total_duration=3.0, num_time_points=101, dtype=torch.float64),
+        PhaseTimeExponentialDecay(
+            decay_rate=1.5,
+            total_duration=3.0,
+            num_time_points=101,
+            dtype=torch.float64,
+        ),
+    ],
+)
+def test_phase_time_mappings_are_available_and_invertible(phase_time):
+    phase = torch.tensor([0.0, 0.13, 0.57, 1.0], dtype=torch.float64)
+
+    recovered = phase_time.phi_inv_t(phase_time.phi_s(phase))
+
+    torch.testing.assert_close(recovered, phase, atol=1e-12, rtol=1e-12)
+
+
+def test_zero_exponential_decay_is_a_linear_mapping():
+    phase_time = PhaseTimeExponentialDecay(
+        decay_rate=0.0,
+        total_duration=4.0,
+        num_time_points=51,
+        dtype=torch.float64,
+    )
+    phase = torch.linspace(0.0, 1.0, 11, dtype=torch.float64)
+
+    time = phase_time.phi_s(phase)
+
+    torch.testing.assert_close(time, 4.0 * phase)
+    torch.testing.assert_close(phase_time.phi_inv_t(time), phase)
+
+
+@pytest.mark.parametrize(
+    "phase_rate, message",
+    [
+        (torch.tensor([]), "at least one"),
+        (torch.tensor([1.0, 0.0]), "finite, positive"),
+        (torch.tensor([[1.0]]), "one-dimensional"),
+        (torch.tensor([1, 2]), "floating-point"),
+    ],
+)
+def test_integrate_phase_rate_validates_its_input(phase_rate, message):
+    with pytest.raises(ValueError, match=message):
+        integrate_phase_rate(phase_rate)
 
 
 def test_bspline_phase_time_is_positive_and_invertible():

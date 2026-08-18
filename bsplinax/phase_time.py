@@ -1,4 +1,5 @@
 import abc
+import math
 from dataclasses import dataclass
 from typing import Optional
 
@@ -8,19 +9,45 @@ import torch.func as tf
 from scipy.optimize import minimize
 
 from bsplinax.bspline import BsplineBasisClamped
+from bsplinax.parameterization import phase_to_time_acceleration, phase_to_time_velocity
+
+
+def integrate_phase_rate(phase_rate: torch.Tensor) -> torch.Tensor:
+    """Integrate ``dt/ds = 1 / phase_rate`` on a uniform phase grid."""
+    phase_rate = torch.as_tensor(phase_rate)
+    if phase_rate.ndim != 1:
+        raise ValueError(f"phase_rate must be one-dimensional, got shape {tuple(phase_rate.shape)}")
+    if not phase_rate.is_floating_point():
+        raise ValueError("phase_rate must use a floating-point dtype")
+    if not bool(torch.all(torch.isfinite(phase_rate))) or bool(torch.any(phase_rate <= 0.0)):
+        raise ValueError("phase_rate must contain only finite, positive values")
+
+    n = phase_rate.shape[0]
+    if n == 0:
+        raise ValueError("phase_rate must contain at least one sample")
+    if n == 1:
+        return torch.zeros_like(phase_rate)
+
+    ds = 1.0 / float(n - 1)
+    dt_ds = 1.0 / phase_rate
+    increments = 0.5 * (dt_ds[:-1] + dt_ds[1:]) * ds
+    t = torch.cat([torch.zeros_like(phase_rate[:1]), torch.cumsum(increments, dim=0)], dim=0)
+    return t
 
 
 def convert_r_to_t(r: torch.Tensor) -> torch.Tensor:
-    """Integrate ``dt/ds = 1 / r(s)`` on a uniform grid over ``[0, 1]``."""
-    n = r.shape[0]
-    if n == 1:
-        return torch.zeros_like(r)
+    """Compatibility alias for :func:`integrate_phase_rate`."""
+    return integrate_phase_rate(r)
 
-    ds = 1.0 / float(n - 1)
-    dt_ds = 1.0 / r
-    increments = 0.5 * (dt_ds[:-1] + dt_ds[1:]) * ds
-    t = torch.cat([torch.zeros_like(r[:1]), torch.cumsum(increments, dim=0)], dim=0)
-    return t
+
+def linear_interpolate(x: torch.Tensor, xp: torch.Tensor, fp: torch.Tensor) -> torch.Tensor:
+    """Linearly interpolate ``fp`` sampled at strictly increasing ``xp``."""
+    x = torch.as_tensor(x, device=xp.device, dtype=xp.dtype)
+    x_clamped = torch.clamp(x, min=xp[0], max=xp[-1])
+    upper = torch.searchsorted(xp, x_clamped).clamp(1, xp.numel() - 1)
+    lower = upper - 1
+    fraction = (x_clamped - xp[lower]) / (xp[upper] - xp[lower])
+    return fp[lower] + fraction * (fp[upper] - fp[lower])
 
 
 @dataclass(frozen=True)
@@ -42,14 +69,19 @@ class PhaseTime(abc.ABC):
         num_time_points: int = 248,
         device: Optional[torch.device] = None,
         dtype: torch.dtype = torch.float32,
-        *args,
-        **kwargs,
     ):
         """
         total_duration: desired trajectory time T
         num_time_points: number of phase/time samples N
         device, dtype: torch device/dtype for tensors
         """
+        if not math.isfinite(total_duration) or total_duration <= 0.0:
+            raise ValueError("total_duration must be positive")
+        if not isinstance(num_time_points, int) or num_time_points < 2:
+            raise ValueError("num_time_points must be at least 2")
+        if not dtype.is_floating_point:
+            raise ValueError("dtype must be a floating-point torch dtype")
+
         super().__init__()
         self.total_duration = float(total_duration)
         self.num_time_points = int(num_time_points)
@@ -66,7 +98,7 @@ class PhaseTime(abc.ABC):
         # But t_1 = \int_{0}^{1} dt/ds(s) ds = \int_{0}^{1} 1/r(s) ds = T_tmp
         # Adjust r(s) such that T_tmp = T
         rs_tmp = self.r_fn(self.ss)
-        T_tmp = convert_r_to_t(rs_tmp)[-1].item()
+        T_tmp = integrate_phase_rate(rs_tmp)[-1].item()
         self.ratio = T_tmp / float(self.total_duration)
 
         # r(s)
@@ -79,7 +111,7 @@ class PhaseTime(abc.ABC):
         self.d2r_ds2 = tf.vmap(tf.jacrev(tf.jacrev(self._r_fn)))(self.ss)
 
         # time variable
-        self.tt = convert_r_to_t(self.r)
+        self.tt = integrate_phase_rate(self.r)
 
     def _r_fn(self, s: torch.Tensor) -> torch.Tensor:
         """Implements r(s) = ds/dt as a function of s, and corrects it to match the desired duration."""
@@ -91,21 +123,18 @@ class PhaseTime(abc.ABC):
         raise NotImplementedError
 
     def phi_s(self, s: torch.Tensor) -> torch.Tensor:
-        r"""t = \phi(s)"""
-        raise NotImplementedError
+        r"""Evaluate ``t = \phi(s)`` from the sampled phase-time mapping."""
+        return linear_interpolate(s, self.ss, self.tt)
 
     def phi_inv_t(self, t: torch.Tensor) -> torch.Tensor:
-        r"""s = \phi^{-1}(t)"""
-        raise NotImplementedError
+        r"""Evaluate ``s = \phi^{-1}(t)`` from the sampled mapping."""
+        return linear_interpolate(t, self.tt, self.ss)
 
 
 class PhaseTimeLinear(PhaseTime):
     r"""Linear phase-time mapping.
     Phase and time evolving linearly with t = phi(s) = s * T, with T being the total duration.
     """
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
 
     def r_fn(self, s: torch.Tensor) -> torch.Tensor:
         # r(s) = ds/dt = 1 / T  (works for scalar or vector s)
@@ -123,12 +152,27 @@ class PhaseTimeParabola(PhaseTime):
     Prevents the velocity and acceleration changing abruptly at the start and end of the trajectory.
     """
 
-    def __init__(self, c1: float = -5.0, c2: float = 1.0, *args, **kwargs):
-        assert c1 < 0, "c1 must be less than 0"
-        assert 0 < c2 <= 1.0, "c2 must be between 0 and 1"
+    def __init__(
+        self,
+        c1: float = -5.0,
+        c2: float = 1.0,
+        total_duration: float = 5.0,
+        num_time_points: int = 248,
+        device: Optional[torch.device] = None,
+        dtype: torch.dtype = torch.float32,
+    ):
+        if not math.isfinite(c1) or c1 >= 0.0:
+            raise ValueError("c1 must be less than 0")
+        if not math.isfinite(c2) or not 0.0 < c2 <= 1.0:
+            raise ValueError("c2 must be between 0 and 1")
         self.c1 = float(c1)
         self.c2 = float(c2)
-        super().__init__(*args, **kwargs)
+        super().__init__(
+            total_duration=total_duration,
+            num_time_points=num_time_points,
+            device=device,
+            dtype=dtype,
+        )
 
     def r_fn(self, s: torch.Tensor) -> torch.Tensor:
         # c1 * s * (s - 1) + 1/(c2*T)
@@ -136,9 +180,6 @@ class PhaseTimeParabola(PhaseTime):
         return (self.c1 * s * (s - 1.0) + 1.0 / (self.c2 * float(self.total_duration))).to(
             device=self.device, dtype=self.dtype
         )
-
-    # Optionally implement phi_s and phi_inv_t; they require integrating/inverting phi(s).
-    # For now, leave them unimplemented if not needed.
 
 
 class PhaseTimeBspline(PhaseTime):
@@ -160,15 +201,13 @@ class PhaseTimeBspline(PhaseTime):
         device: Optional[torch.device] = None,
         dtype: Optional[torch.dtype] = None,
         min_rate: float = 1e-6,
-        **kwargs,
     ):
-        del kwargs
         control_points = torch.as_tensor(control_points)
         if control_points.ndim != 1:
             raise ValueError(f"control_points must be one-dimensional, got shape {tuple(control_points.shape)}")
-        if num_time_points < 2:
+        if not isinstance(num_time_points, int) or num_time_points < 2:
             raise ValueError("num_time_points must be at least 2")
-        if min_rate <= 0.0:
+        if not math.isfinite(min_rate) or min_rate <= 0.0:
             raise ValueError("min_rate must be positive")
         if dtype is None:
             dtype = control_points.dtype if control_points.is_floating_point() else torch.float32
@@ -212,29 +251,12 @@ class PhaseTimeBspline(PhaseTime):
         self.r_inv = 1.0 / self.r
         self.dr_ds = self.bspline_basis.evaluate(self.control_points, derivative_order=1)
         self.d2r_ds2 = self.bspline_basis.evaluate(self.control_points, derivative_order=2)
-        self.tt = convert_r_to_t(self.r)
+        self.tt = integrate_phase_rate(self.r)
         self.total_duration = float(self.tt[-1].detach().cpu())
 
     def r_fn(self, s: torch.Tensor) -> torch.Tensor:
         """Evaluate ``r(s)`` at scalar or tensor phase values."""
         return self.bspline_basis.evaluate_at(s, self.control_points)
-
-    def phi_s(self, s: torch.Tensor) -> torch.Tensor:
-        """Numerically evaluate ``t = phi(s)`` by interpolation of the integration grid."""
-        return self._linear_interpolate(s, self.ss, self.tt)
-
-    def phi_inv_t(self, t: torch.Tensor) -> torch.Tensor:
-        """Numerically evaluate ``s = phi^-1(t)`` by interpolation."""
-        return self._linear_interpolate(t, self.tt, self.ss)
-
-    @staticmethod
-    def _linear_interpolate(x: torch.Tensor, xp: torch.Tensor, fp: torch.Tensor) -> torch.Tensor:
-        x = torch.as_tensor(x, device=xp.device, dtype=xp.dtype)
-        x_clamped = torch.clamp(x, min=xp[0], max=xp[-1])
-        upper = torch.searchsorted(xp, x_clamped).clamp(1, xp.numel() - 1)
-        lower = upper - 1
-        fraction = (x_clamped - xp[lower]) / (xp[upper] - xp[lower])
-        return fp[lower] + fraction * (fp[upper] - fp[lower])
 
     @classmethod
     def optimize_for_path(
@@ -271,8 +293,16 @@ class PhaseTimeBspline(PhaseTime):
             raise ValueError("At least two phase samples are required")
         if not bool(torch.all(torch.isfinite(dq_ds))) or not bool(torch.all(torch.isfinite(d2q_ds2))):
             raise ValueError("dq_ds and d2q_ds2 must contain only finite values")
-        if num_control_points < degree + 1:
+        if not isinstance(degree, int) or degree < 0:
+            raise ValueError("degree must be a non-negative integer")
+        if not isinstance(num_control_points, int) or num_control_points < degree + 1:
             raise ValueError("num_control_points must be at least degree + 1")
+        if not math.isfinite(min_rate) or min_rate <= 0.0:
+            raise ValueError("min_rate must be positive")
+        if not isinstance(max_iterations, int) or max_iterations < 1:
+            raise ValueError("max_iterations must be a positive integer")
+        if not math.isfinite(constraint_tolerance) or constraint_tolerance <= 0.0:
+            raise ValueError("constraint_tolerance must be positive")
 
         num_phase_points, num_dof = dq_ds.shape
 
@@ -280,7 +310,7 @@ class PhaseTimeBspline(PhaseTime):
             limit = torch.as_tensor(value, dtype=torch.float64, device="cpu").detach()
             if limit.ndim == 0:
                 limit = limit.repeat(num_dof)
-            if limit.shape != (num_dof,) or bool(torch.any(limit <= 0.0)):
+            if limit.shape != (num_dof,) or not bool(torch.all(torch.isfinite(limit))) or bool(torch.any(limit <= 0.0)):
                 raise ValueError(f"{name} must be positive and scalar or have shape ({num_dof},)")
             return limit
 
@@ -313,7 +343,7 @@ class PhaseTimeBspline(PhaseTime):
             initial = torch.as_tensor(initial_control_points, dtype=torch.float64, device="cpu").detach().numpy()
             if initial.shape != (num_control_points,):
                 raise ValueError(f"initial_control_points must have shape ({num_control_points},)")
-            if np.any(initial < min_rate):
+            if not np.all(np.isfinite(initial)) or np.any(initial < min_rate):
                 raise ValueError(f"initial_control_points must be at least min_rate={min_rate}")
 
         def duration(control_points: np.ndarray) -> float:
@@ -324,8 +354,8 @@ class PhaseTimeBspline(PhaseTime):
             control_points_tensor = torch.from_numpy(control_points)
             rate = basis.evaluate(control_points_tensor).numpy()
             rate_derivative = basis.evaluate(control_points_tensor, derivative_order=1).numpy()
-            velocity = q_s * rate[:, None]
-            acceleration = q_ss * rate[:, None] ** 2 + q_s * rate_derivative[:, None] * rate[:, None]
+            velocity = phase_to_time_velocity(q_s, rate[:, None])
+            acceleration = phase_to_time_acceleration(q_s, q_ss, rate[:, None], rate_derivative[:, None])
             velocity_margin = v_limit[None, :] ** 2 - velocity**2
             acceleration_margin = a_limit[None, :] ** 2 - acceleration**2
             return np.concatenate([velocity_margin.ravel(), acceleration_margin.ravel()])
@@ -346,8 +376,8 @@ class PhaseTimeBspline(PhaseTime):
             dtype=torch.float64,
             min_rate=min_rate,
         )
-        velocity = dq_ds * optimized.r[:, None]
-        acceleration = d2q_ds2 * optimized.r[:, None] ** 2 + dq_ds * optimized.dr_ds[:, None] * optimized.r[:, None]
+        velocity = phase_to_time_velocity(dq_ds, optimized.r[:, None])
+        acceleration = phase_to_time_acceleration(dq_ds, d2q_ds2, optimized.r[:, None], optimized.dr_ds[:, None])
         velocity_violation = torch.clamp(torch.abs(velocity) - velocity_limits, min=0.0).max()
         acceleration_violation = torch.clamp(torch.abs(acceleration) - acceleration_limits, min=0.0).max()
         max_velocity_violation = float(velocity_violation)
@@ -377,14 +407,26 @@ class PhaseTimeExponentialDecay(PhaseTime):
     of 1/r0).
     """
 
-    def __init__(self, decay_rate: float = 3.0, *args, **kwargs):
+    def __init__(
+        self,
+        decay_rate: float = 3.0,
+        total_duration: float = 5.0,
+        num_time_points: int = 248,
+        device: Optional[torch.device] = None,
+        dtype: torch.dtype = torch.float32,
+    ):
         """
         decay_rate: fixed k >= 0 (no solver).
-        *args/**kwargs forwarded to PhaseTime (total_duration, num_time_points, device, dtype).
         """
-        assert decay_rate >= 0.0, "decay_rate must be non-negative"
+        if not math.isfinite(decay_rate) or decay_rate < 0.0:
+            raise ValueError("decay_rate must be non-negative")
         self.k = float(decay_rate)
-        super().__init__(*args, **kwargs)
+        super().__init__(
+            total_duration=total_duration,
+            num_time_points=num_time_points,
+            device=device,
+            dtype=dtype,
+        )
 
     def r_fn(self, s: torch.Tensor) -> torch.Tensor:
         """r0(s) = exp(-k s). Works for vector or scalar s."""
@@ -397,7 +439,9 @@ class PhaseTimeExponentialDecay(PhaseTime):
         or I(s) = s when k == 0.
         """
 
-        base = (torch.exp(self.k * s) - 1.0) / self.k
+        if self.k == 0.0:
+            return s / float(self.ratio)
+        base = torch.expm1(self.k * s) / self.k
         return base / float(self.ratio)
 
     def phi_inv_t(self, t: torch.Tensor) -> torch.Tensor:
@@ -408,14 +452,15 @@ class PhaseTimeExponentialDecay(PhaseTime):
         """
 
         t_scaled = float(self.ratio) * t  # this equals I(s)
-        inner = 1.0 + self.k * t_scaled
-        return torch.log(inner) / self.k
+        if self.k == 0.0:
+            return t_scaled
+        return torch.log1p(self.k * t_scaled) / self.k
 
 
 if __name__ == "__main__":
     # simple smoke tests
     rs = torch.ones(248, dtype=torch.float32) / 5.0
-    t = convert_r_to_t(rs)
+    t = integrate_phase_rate(rs)
     print("t.shape:", t.shape, "t[-1]:", float(t[-1].item()))
 
     phase_time_linear = PhaseTimeLinear(total_duration=5.0, num_time_points=1024)

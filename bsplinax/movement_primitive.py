@@ -1,17 +1,44 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Literal, Optional
 
 import torch
 
 from bsplinax.bspline import BsplineBasisClamped
+from bsplinax.fitting import solve_constrained_least_squares
+from bsplinax.parameterization import (
+    phase_to_time_acceleration,
+    phase_to_time_jerk,
+    phase_to_time_velocity,
+    time_to_phase_acceleration,
+    time_to_phase_velocity,
+)
 from bsplinax.phase_time import PhaseTime, PhaseTimeLinear
-from .utils import assert_batch_shape, linear_regression
+from .utils import solve_least_squares
 
 
 def maybe_index(x, idx):
     return None if x is None else x[idx]
+
+
+def _as_batched_dof_tensor(
+    name: str,
+    value: torch.Tensor,
+    *,
+    batch_shape: tuple[int, ...],
+    num_dof: int,
+    device: torch.device,
+    dtype: torch.dtype,
+) -> torch.Tensor:
+    tensor = torch.as_tensor(value, device=device, dtype=dtype)
+    expected_shape = batch_shape + (num_dof,)
+    if tensor.shape != expected_shape:
+        raise ValueError(f"{name} must have shape {expected_shape}, got {tuple(tensor.shape)}")
+    if not bool(torch.all(torch.isfinite(tensor))):
+        raise ValueError(f"{name} must contain only finite values")
+    return tensor
 
 
 @dataclass
@@ -66,30 +93,65 @@ class BsplineMP:
         control_points: Optional[torch.Tensor] = None,
         phase_time: Optional["PhaseTime"] = None,
         phase_time_cls: type["PhaseTime"] = PhaseTimeLinear,
-        phase_time_kwargs: Optional[dict] = {},
-        *args,
-        **kwargs,
+        phase_time_kwargs: Optional[dict] = None,
+        *,
+        bspline_basis: Optional[BsplineBasisClamped] = None,
+        degree: int = 5,
+        num_control_points: int = 16,
+        num_phase_points: int = 1024,
+        total_duration: float = 5.0,
+        device: Optional[torch.device] = None,
+        dtype: torch.dtype = torch.float32,
     ):
-        """
-        Args:
-            control_points :  Optional (*add_dim, number of control points, degree of freedom)
-            phase_time: Optinal Phase Time object
-            phase_time_cls:  Default cls: PhaseTimeLinear -> will be ignored if phase_time initaliation already provided
-            phase_time_kwargs: kwargs for phase_time_cls
+        """Construct a movement primitive from separate path and timing configuration.
 
+        Args:
+            control_points: Optional ``(*batch, num_control_points, dof)`` tensor.
+            phase_time: Existing phase-time mapping. When supplied,
+                ``phase_time_cls`` and ``phase_time_kwargs`` are ignored.
+            phase_time_cls: Phase-time class used when ``phase_time`` is absent.
+            phase_time_kwargs: Arguments specific to ``phase_time_cls``.
+            bspline_basis: Existing clamped basis. When absent, the explicit
+                basis parameters are used to construct one.
         """
-        self.bspline_basis = BsplineBasisClamped(*args, **kwargs)
-        self.control_points = control_points
+        self.bspline_basis = bspline_basis or BsplineBasisClamped(
+            degree=degree,
+            num_control_points=num_control_points,
+            num_phase_points=num_phase_points,
+            device=device,
+            dtype=dtype,
+        )
+
         if phase_time is not None:
             self.phase_time = phase_time
         else:
+            phase_time_kwargs = dict(phase_time_kwargs or {})
+            reserved = {"total_duration", "num_time_points", "device", "dtype"}.intersection(phase_time_kwargs)
+            if reserved:
+                names = ", ".join(sorted(reserved))
+                raise ValueError(f"Pass shared phase-time arguments directly, not through phase_time_kwargs: {names}")
             self.phase_time = phase_time_cls(
-                *args, **kwargs, **phase_time_kwargs, num_time_points=self.bspline_basis.num_phase_points
+                total_duration=total_duration,
+                num_time_points=self.bspline_basis.num_phase_points,
+                device=self.bspline_basis.device,
+                dtype=self.bspline_basis.dtype,
+                **phase_time_kwargs,
             )
-        self.pad_size = 0
 
+        if self.phase_time.num_time_points != self.bspline_basis.num_phase_points:
+            raise ValueError(
+                "phase_time and bspline_basis must use the same number of samples: "
+                f"{self.phase_time.num_time_points} != {self.bspline_basis.num_phase_points}"
+            )
+        if self.phase_time.device != self.bspline_basis.device or self.phase_time.dtype != self.bspline_basis.dtype:
+            raise ValueError("phase_time and bspline_basis must use the same device and dtype")
+
+        self.control_points = None
+        self.pad_size = 0
         self.boundary_derivatives_set = False
         self.batch_shape = None
+        if control_points is not None:
+            self.set_control_points(control_points)
 
     @property
     def degree(self) -> int:
@@ -99,25 +161,46 @@ class BsplineMP:
     def num_control_points(self) -> int:
         return self.bspline_basis.num_control_points
 
-    def set_control_points(self, control_points: torch.Tensor):
+    @property
+    def _tensor_options(self) -> dict:
+        return {"device": self.bspline_basis.device, "dtype": self.bspline_basis.dtype}
+
+    def set_control_points(self, control_points: torch.Tensor) -> None:
         """
         Args:
           control_points: [*add_dim, number of control points, degree of freedom]
         """
+        control_points = torch.as_tensor(
+            control_points,
+            device=self.bspline_basis.device,
+            dtype=self.bspline_basis.dtype,
+        )
+        if control_points.ndim < 3:
+            raise ValueError(
+                "control_points must have shape (*batch, num_control_points, dof) with at least one batch dimension"
+            )
+        if control_points.shape[-2] != self.num_control_points:
+            raise ValueError(
+                f"Expected {self.num_control_points} control points, got shape {tuple(control_points.shape)}"
+            )
+        if not bool(torch.all(torch.isfinite(control_points))):
+            raise ValueError("control_points must contain only finite values")
+
         self.control_points = control_points
         self.batch_shape = control_points.shape[:-2]  # Now we expect everything to have this batch shape
-        assert len(self.batch_shape) > 0, f"Expected non-empty batch dimensions, got shape {control_points.shape}"
         self.boundary_derivatives_set = False
 
-    def set_boundary_derivatives_to_zero(self, up_to_order: int = 2):
+    def set_boundary_derivatives_to_zero(self, up_to_order: Optional[int] = 2) -> None:
         # Repeat control points to set the initial and final derivatives up to given order to zero
         # By default, this sets initial and final velocities/accelerations/... to zero
-        assert self.control_points is not None
+        if self.control_points is None:
+            raise ValueError("control_points must be set before applying boundary derivatives")
 
         # Assert that up_to_order is valid
         if up_to_order is None:
             up_to_order = self.degree
-        assert 1 <= up_to_order <= self.degree, f"up_to_order={up_to_order} must be in [1, {self.degree}]"
+        if not 1 <= up_to_order <= self.degree:
+            raise ValueError(f"up_to_order={up_to_order} must be in [1, {self.degree}]")
 
         if not self.boundary_derivatives_set:
             self.pad_size = up_to_order
@@ -146,9 +229,11 @@ class BsplineMP:
         t: tensor of shape [*add_dim]
         returns: LongTensor of shape [*add_dim] with the closest indices
         """
-        assert ((t >= 0.0) & (t <= self.phase_time.total_duration)).all(), (
-            f"t values outside [0, {self.phase_time.total_duration}]"
-        )
+        t = torch.as_tensor(t, device=self.phase_time.device, dtype=self.phase_time.dtype)
+        if not bool(torch.all(torch.isfinite(t))):
+            raise ValueError("t must contain only finite values")
+        if not bool(torch.all((t >= 0.0) & (t <= self.phase_time.total_duration))):
+            raise ValueError(f"t values outside [0, {self.phase_time.total_duration}]")
 
         # phase_time.tt has shape [T] (time grid)
         tt = self.phase_time.tt  # [T]
@@ -177,20 +262,26 @@ class BsplineMP:
         - dq_dt_*:        [*add_dim, dof]
         - d2q_dt2_*:      [*add_dim, dof]
         """
-        assert control_points is not None
         dim = control_points.shape[-1]
         batch_shape = self.batch_shape
 
-        def default_like(x):
+        def default_like(name, x):
             if x is None:
                 return torch.zeros(batch_shape + (dim,), dtype=control_points.dtype, device=control_points.device)
-            return x
+            return _as_batched_dof_tensor(
+                name,
+                x,
+                batch_shape=batch_shape,
+                num_dof=dim,
+                device=control_points.device,
+                dtype=control_points.dtype,
+            )
 
         # Defaults to zeros if not provided
-        dq_dt_initial = default_like(dq_dt_initial)
-        dq_dt_final = default_like(dq_dt_final)
-        d2q_dt2_initial = default_like(d2q_dt2_initial)
-        d2q_dt2_final = default_like(d2q_dt2_final)
+        dq_dt_initial = default_like("dq_dt_initial", dq_dt_initial)
+        dq_dt_final = default_like("dq_dt_final", dq_dt_final)
+        d2q_dt2_initial = default_like("d2q_dt2_initial", d2q_dt2_initial)
+        d2q_dt2_final = default_like("d2q_dt2_final", d2q_dt2_final)
 
         # Phase rate r(s) = ds/dt and its phase derivative.
         ds_dt_initial = self.phase_time.r[0]
@@ -211,8 +302,8 @@ class BsplineMP:
         d2BTm2 = self.bspline_basis.d2B_ds2[-1, -3]
 
         # Velocities in phase
-        dq_ds_initial = dq_dt_initial / ds_dt_initial
-        dq_ds_final = dq_dt_final / ds_dt_final
+        dq_ds_initial = time_to_phase_velocity(dq_dt_initial, ds_dt_initial)
+        dq_ds_final = time_to_phase_velocity(dq_dt_final, ds_dt_final)
 
         # We must not do in-place ops that break autograd; create a copy
         cp = control_points.clone()
@@ -222,8 +313,8 @@ class BsplineMP:
         cp[..., -2, :] = cp[..., -1, :] - dq_ds_final / dBT
 
         # Convert d2q/dt2 to d2q/ds2 using d2s/dt2 = dr/ds * ds/dt.
-        d2q_ds2_initial = (d2q_dt2_initial - dq_ds_initial * dr_ds_initial * ds_dt_initial) / ds_dt_initial**2
-        d2q_ds2_final = (d2q_dt2_final - dq_ds_final * dr_ds_final * ds_dt_final) / ds_dt_final**2
+        d2q_ds2_initial = time_to_phase_acceleration(dq_dt_initial, d2q_dt2_initial, ds_dt_initial, dr_ds_initial)
+        d2q_ds2_final = time_to_phase_acceleration(dq_dt_final, d2q_dt2_final, ds_dt_final, dr_ds_final)
 
         # Set second derivative constraints (indices 2 and -3)
         cp[..., 2, :] = (d2q_ds2_initial - d2B00 * cp[..., 0, :] - d2B01 * cp[..., 1, :]) / d2B02
@@ -235,16 +326,10 @@ class BsplineMP:
 class BsplineMPRn(BsplineMP):
     """B-spline movement primitive in Euclidean space."""
 
-    def __init__(
-        self,
-        *args,
-        **kwargs,
-    ):
-        super().__init__(*args, **kwargs)
-
     @property
     def num_dof(self) -> int:
-        assert self.control_points is not None
+        if self.control_points is None:
+            raise ValueError("control_points have not been set")
         # [*add_dim, num_ctrl, dof]
         return self.control_points.shape[-1]
 
@@ -264,7 +349,23 @@ class BsplineMPRn(BsplineMP):
         - d2q_dt2_*:  [*add_dim, dof] in time units
 
         """
-        assert self.control_points is not None
+        if self.control_points is None:
+            raise ValueError("control_points must be set before applying boundary conditions")
+
+        def prepare(name: str, value: Optional[torch.Tensor]) -> Optional[torch.Tensor]:
+            if value is None:
+                return None
+            return _as_batched_dof_tensor(
+                name,
+                value,
+                batch_shape=self.batch_shape,
+                num_dof=self.num_dof,
+                device=self.control_points.device,
+                dtype=self.control_points.dtype,
+            )
+
+        q_initial = prepare("q_initial", q_initial)
+        q_final = prepare("q_final", q_final)
 
         # Set initial and final positions
         if q_initial is not None:
@@ -320,31 +421,54 @@ class BsplineMPRn(BsplineMP):
         data_rows = []
         data_rhs = []
 
+        q = None if trajectory.q is None else torch.as_tensor(trajectory.q, **self._tensor_options)
+        dq_dt = None if trajectory.dq is None else torch.as_tensor(trajectory.dq, **self._tensor_options)
+        d2q_dt2 = None if trajectory.ddq is None else torch.as_tensor(trajectory.ddq, **self._tensor_options)
+        provided = [value for value in (q, dq_dt, d2q_dt2) if value is not None]
+        if not provided:
+            raise ValueError("At least one of trajectory.q, trajectory.dq, or trajectory.ddq must be provided")
+
+        reference_shape = provided[0].shape
+        if len(reference_shape) < 3:
+            raise ValueError("Trajectory tensors must have shape (*batch, num_phase_points, dof)")
+        if reference_shape[-2] != self.bspline_basis.num_phase_points:
+            raise ValueError(
+                f"Expected {self.bspline_basis.num_phase_points} trajectory samples, got {reference_shape[-2]}"
+            )
+        if any(value.shape != reference_shape for value in provided[1:]):
+            raise ValueError("All provided trajectory tensors must have the same shape")
+        if any(not bool(torch.all(torch.isfinite(value))) for value in provided):
+            raise ValueError("Trajectory tensors must contain only finite values")
+
+        trajectory_batch_shape = reference_shape[:-2]
         if self.batch_shape is None:
-            self.batch_shape = trajectory.q.shape[:-2]  # [*add_dim, timesteps, dof]
+            self.batch_shape = trajectory_batch_shape
+        elif self.batch_shape != trajectory_batch_shape:
+            raise ValueError(
+                f"Trajectory batch shape {trajectory_batch_shape} does not match existing batch shape {self.batch_shape}"
+            )
         batch_shape = self.batch_shape
 
-        if trajectory.q is not None:
+        if q is not None:
             data_rows.append(self.bspline_basis.B)
-            data_rhs.append(trajectory.q)
+            data_rhs.append(q)
 
-        if trajectory.dq is not None:
-            dq_ds = trajectory.dq / self.phase_time.r[:, None]
+        if dq_dt is not None:
+            dq_ds = time_to_phase_velocity(dq_dt, self.phase_time.r[:, None])
             data_rows.append(self.bspline_basis.dB_ds)
             data_rhs.append(dq_ds)
 
-        if trajectory.ddq is not None:
-            if trajectory.dq is None:
+        if d2q_dt2 is not None:
+            if dq_dt is None:
                 raise ValueError("trajectory.dq must be provided when supplying trajectory.ddq.")
-            dq_ds = trajectory.dq / self.phase_time.r[:, None]
-            d2q_ds2 = (trajectory.ddq - dq_ds * self.phase_time.dr_ds[:, None] * self.phase_time.r[:, None]) / (
-                self.phase_time.r[:, None] ** 2
+            d2q_ds2 = time_to_phase_acceleration(
+                dq_dt,
+                d2q_dt2,
+                self.phase_time.r[:, None],
+                self.phase_time.dr_ds[:, None],
             )
             data_rows.append(self.bspline_basis.d2B_ds2)
             data_rhs.append(d2q_ds2)
-
-        if not data_rows:
-            raise ValueError("At least one of trajectory.q, trajectory.dq, or trajectory.ddq must be provided.")
 
         B_data = torch.cat(data_rows, dim=0)  # shape (M, n_ctrl)
         p_data = torch.cat(
@@ -353,6 +477,24 @@ class BsplineMPRn(BsplineMP):
 
         constraint_rows = []
         constraint_targets = []
+
+        def prepare_constraint(name: str, value: Optional[torch.Tensor]) -> Optional[torch.Tensor]:
+            if value is None:
+                return None
+            return _as_batched_dof_tensor(
+                name,
+                value,
+                batch_shape=batch_shape,
+                num_dof=reference_shape[-1],
+                **self._tensor_options,
+            )
+
+        q_initial = prepare_constraint("q_initial", q_initial)
+        q_final = prepare_constraint("q_final", q_final)
+        dq_dt_initial = prepare_constraint("dq_dt_initial", dq_dt_initial)
+        dq_dt_final = prepare_constraint("dq_dt_final", dq_dt_final)
+        d2q_dt2_initial = prepare_constraint("d2q_dt2_initial", d2q_dt2_initial)
+        d2q_dt2_final = prepare_constraint("d2q_dt2_final", d2q_dt2_final)
 
         # Constraints are defined in phase space
         def add_constraint(row, target):
@@ -370,57 +512,38 @@ class BsplineMPRn(BsplineMP):
             add_constraint(self.bspline_basis.B[-1], q_final)
 
         if dq_dt_initial is not None:
-            add_constraint(self.bspline_basis.dB_ds[0], dq_dt_initial / r0)
+            add_constraint(self.bspline_basis.dB_ds[0], time_to_phase_velocity(dq_dt_initial, r0))
         if dq_dt_final is not None:
-            add_constraint(self.bspline_basis.dB_ds[-1], dq_dt_final / rT)
+            add_constraint(self.bspline_basis.dB_ds[-1], time_to_phase_velocity(dq_dt_final, rT))
 
         if d2q_dt2_initial is not None:
-            assert dq_dt_initial is not None, "dq_dt_initial is required when specifying d2q_dt2_initial."
-            dq_ds_initial = dq_dt_initial / r0
-            d2q_ds2_initial = (d2q_dt2_initial - dq_ds_initial * dr0 * r0) / (r0**2)
+            if dq_dt_initial is None:
+                raise ValueError("dq_dt_initial is required when specifying d2q_dt2_initial")
+            d2q_ds2_initial = time_to_phase_acceleration(dq_dt_initial, d2q_dt2_initial, r0, dr0)
             add_constraint(self.bspline_basis.d2B_ds2[0], d2q_ds2_initial)
 
         if d2q_dt2_final is not None:
-            assert dq_dt_final is not None, "dq_dt_final is required when specifying d2q_dt2_final."
-            dq_ds_final = dq_dt_final / rT
-            d2q_ds2_final = (d2q_dt2_final - dq_ds_final * drT * rT) / (rT**2)
+            if dq_dt_final is None:
+                raise ValueError("dq_dt_final is required when specifying d2q_dt2_final")
+            d2q_ds2_final = time_to_phase_acceleration(dq_dt_final, d2q_dt2_final, rT, drT)
             add_constraint(self.bspline_basis.d2B_ds2[-1], d2q_ds2_final)
 
-        if not constraint_rows:
-            # unconstrained least-squares: minimize ||B_data w - p_data||^2
-            # linear_regression returns an object; x solution in .solution in PyTorch 2.x
-            sol = linear_regression(B_data[(None,) * len(self.batch_shape) + (...,)], p_data, rcond=None, driver="gels")
-            control_points = sol  # [*add_dim, n_ctrl, dof]
-        else:
+        if constraint_rows:
             constraint_matrix = torch.stack(constraint_rows, dim=0)  # (k, n_ctrl) k: constraints
             constraint_targets_matrix = torch.stack(constraint_targets, dim=0)  # (k, *add_dim, dof)
-            constraint_targets_matrix = constraint_targets_matrix.permute(
-                *torch.arange(1, len(batch_shape) + 1), 0, -1
-            )  # shape (*add_dim, k, dof)
+            permutation = (*range(1, len(batch_shape) + 1), 0, len(batch_shape) + 1)
+            constraint_targets_matrix = constraint_targets_matrix.permute(permutation)
+        else:
+            constraint_matrix = None
+            constraint_targets_matrix = None
 
-            control_points_constraints = linear_regression(
-                constraint_matrix[(None,) * len(self.batch_shape) + (...,)],
-                constraint_targets_matrix,
-                rcond=None,
-                driver="gels",
-            )
-
-            residual = p_data - B_data @ control_points_constraints
-
-            q_full, _ = torch.linalg.qr(constraint_matrix.T, mode="complete")
-            null_basis = q_full[
-                :, constraint_matrix.shape[-2] :
-            ]  # The columns [rank(A):] of Q form the null space of the constraint_matrix A
-            if null_basis.shape[-1] == 0:
-                control_points = control_points_constraints
-            else:
-                correction = linear_regression(
-                    (B_data @ null_basis)[(None,) * len(self.batch_shape) + (...,)],
-                    residual,
-                    rcond=None,
-                    driver="gels",
-                )
-                control_points = control_points_constraints + null_basis @ (correction)
+        control_points = solve_constrained_least_squares(
+            B_data,
+            p_data,
+            batch_shape=batch_shape,
+            constraint_matrix=constraint_matrix,
+            constraint_targets=constraint_targets_matrix,
+        )
 
         self.set_control_points(control_points)  # [*add_dim, n_ctrl, dof]
         return control_points
@@ -475,65 +598,69 @@ class BsplineMPRn(BsplineMP):
                 d2q_dt2_final,
             )
 
-        # Adaptive mode
+        if trajectory.q is None:
+            raise ValueError("Adaptive fitting requires trajectory.q to compute the fitting error")
+        if not isinstance(max_num_control_points, int) or max_num_control_points < self.degree + 1:
+            raise ValueError(f"max_num_control_points must be at least {self.degree + 1}")
+        if not math.isfinite(mse_threshold) or mse_threshold < 0.0:
+            raise ValueError("mse_threshold must be non-negative")
+
+        target_positions = torch.as_tensor(trajectory.q, **self._tensor_options)
+
         best_cps = None
-        best_n = self.num_control_points
+        best_n = None
         min_mse = float("inf")
 
-        # Start from degree + 1
         start_n = self.degree + 1
         original_degree = self.degree
         original_num_phase = self.bspline_basis.num_phase_points
+        original_device = self.bspline_basis.device
+        original_dtype = self.bspline_basis.dtype
 
         for n in range(start_n, max_num_control_points + 1):
-            # Update basis
             self.bspline_basis = BsplineBasisClamped(
                 degree=original_degree,
                 num_control_points=n,
                 num_phase_points=original_num_phase,
+                device=original_device,
+                dtype=original_dtype,
             )
-
-            # Reset control points (shape changes)
             self.control_points = None
+            self.batch_shape = None
+            self.pad_size = 0
             self.boundary_derivatives_set = False
 
-            # Fit
-            try:
-                cps = self.fit_to_trajectory(
-                    traj_to_fit,
-                    q_initial,
-                    q_final,
-                    dq_dt_initial,
-                    dq_dt_final,
-                    d2q_dt2_initial,
-                    d2q_dt2_final,
-                )
-            except Exception:
-                continue
+            cps = self.fit_to_trajectory(
+                traj_to_fit,
+                q_initial,
+                q_final,
+                dq_dt_initial,
+                dq_dt_final,
+                d2q_dt2_initial,
+                d2q_dt2_final,
+            )
 
-            # Evaluate
             traj_pred = self.get_time_trajectory()
-
-            # Compute MSE (Position only)
-            if trajectory.q is not None:
-                mse = torch.mean((trajectory.q - traj_pred.q) ** 2).item()
-            else:
-                mse = float("inf")
+            mse = torch.mean((target_positions - traj_pred.q) ** 2).item()
 
             if mse < min_mse:
                 min_mse = mse
-                best_cps = cps
+                best_cps = cps.clone()
                 best_n = n
 
             if mse < mse_threshold:
                 break
 
-        # Ensure we end up with the best configuration
+        if best_cps is None or best_n is None:
+            raise RuntimeError("Adaptive fitting did not produce a candidate solution")
+
         if self.num_control_points != best_n:
             self.bspline_basis = BsplineBasisClamped(
                 degree=original_degree,
                 num_control_points=best_n,
                 num_phase_points=original_num_phase,
+                device=original_device,
+                dtype=original_dtype,
             )
             self.set_control_points(best_cps)
 
@@ -559,10 +686,33 @@ class BsplineMPRn(BsplineMP):
         """
         if control_points is None:
             control_points = self.control_points
-        assert control_points is not None
+        if control_points is None:
+            raise ValueError("control_points must be provided or set before applying constraints")
+        if q is None and dq_dt is None and d2q_dt2 is None:
+            raise ValueError("At least one position, velocity, or acceleration constraint is required")
+        if d2q_dt2 is not None and dq_dt is None:
+            raise ValueError("dq_dt must be provided when d2q_dt2 is constrained")
 
         idx: torch.LongTensor = self._get_closest_time_index(t)  # shape [*add_dim]
         batch_shape = self.batch_shape if self.batch_shape is not None else tuple(idx.shape)
+        if tuple(idx.shape) != batch_shape:
+            raise ValueError(f"t must have batch shape {batch_shape}, got {tuple(idx.shape)}")
+
+        def prepare_constraint(name: str, value: Optional[torch.Tensor]) -> Optional[torch.Tensor]:
+            if value is None:
+                return None
+            return _as_batched_dof_tensor(
+                name,
+                value,
+                batch_shape=batch_shape,
+                num_dof=control_points.shape[-1],
+                device=control_points.device,
+                dtype=control_points.dtype,
+            )
+
+        q = prepare_constraint("q", q)
+        dq_dt = prepare_constraint("dq_dt", dq_dt)
+        d2q_dt2 = prepare_constraint("d2q_dt2", d2q_dt2)
 
         rows = []
         rhs = []
@@ -573,24 +723,19 @@ class BsplineMPRn(BsplineMP):
 
         # Position constraint
         if q is not None:
-            assert_batch_shape("q", q, batch_shape)
             rows.append(self.bspline_basis.B[idx])
             rhs.append(q)
 
         # Velocity constraint
         if dq_dt is not None:
-            assert_batch_shape("dq_dt", dq_dt, batch_shape)
             rows.append(self.bspline_basis.dB_ds[idx])
-            dq_ds = dq_dt / r
+            dq_ds = time_to_phase_velocity(dq_dt, r)
             rhs.append(dq_ds)
 
         # Acceleration constraint
         if d2q_dt2 is not None:
-            assert dq_dt is not None, "Velocity dq_dt must be provided if acceleration constraint is specified."
-            assert_batch_shape("d2q_dt2", d2q_dt2, batch_shape)
             rows.append(self.bspline_basis.d2B_ds2[idx])
-            dq_ds = dq_dt / r
-            d2q_ds2 = (d2q_dt2 - dq_ds * dr_ds * r) / (r**2)
+            d2q_ds2 = time_to_phase_acceleration(dq_dt, d2q_dt2, r, dr_ds)
             rhs.append(d2q_ds2)
 
         # Basis matrix A and constraints vector c
@@ -610,7 +755,7 @@ class BsplineMPRn(BsplineMP):
         delta = c - Aw0
 
         # Minimal-norm solution of A * correction = delta
-        correction = linear_regression(A_sub, delta, driver="gels")  # [*add_dim, n_ctrl_unclamped, dof]
+        correction = solve_least_squares(A_sub, delta)  # [*add_dim, n_ctrl_unclamped, dof]
 
         # Update control points safely
         cp_new = control_points.clone()
@@ -622,6 +767,8 @@ class BsplineMPRn(BsplineMP):
         """Evaluate position and its derivatives with respect to phase ``s``."""
         if control_points is None:
             control_points = self.control_points
+        if control_points is None:
+            raise ValueError("control_points must be provided or set before evaluating a trajectory")
         return TrajectoryRn(
             q=self.bspline_basis.evaluate(control_points),
             dq=self.bspline_basis.evaluate(control_points, derivative_order=1),
@@ -637,15 +784,21 @@ class BsplineMPRn(BsplineMP):
         rule, including all terms through the third time derivative.
         """
         phase = self.get_phase_trajectory(control_points)
-        ds_dt = self.phase_time.r[..., None]
-        d2s_dt2 = self.phase_time.dr_ds[..., None] * ds_dt
-        d3s_dt3 = self.phase_time.d2r_ds2[..., None] * ds_dt**2 + self.phase_time.dr_ds[..., None] ** 2 * ds_dt
+        phase_rate = self.phase_time.r[..., None]
+        dphase_rate_ds = self.phase_time.dr_ds[..., None]
 
         return TrajectoryRn(
             q=phase.q,
-            dq=phase.dq * ds_dt,
-            ddq=phase.ddq * ds_dt**2 + phase.dq * d2s_dt2,
-            dddq=phase.dddq * ds_dt**3 + 3.0 * phase.ddq * ds_dt * d2s_dt2 + phase.dq * d3s_dt3,
+            dq=phase_to_time_velocity(phase.dq, phase_rate),
+            ddq=phase_to_time_acceleration(phase.dq, phase.ddq, phase_rate, dphase_rate_ds),
+            dddq=phase_to_time_jerk(
+                phase.dq,
+                phase.ddq,
+                phase.dddq,
+                phase_rate,
+                dphase_rate_ds,
+                self.phase_time.d2r_ds2[..., None],
+            ),
             domain="time",
         )
 

@@ -1,4 +1,3 @@
-import abc
 from typing import Optional
 
 import torch
@@ -79,7 +78,7 @@ def bspline_basis_at_s(
     return B_levels[-1][:num_control_points].clone()
 
 
-class BsplineBasis(abc.ABC):
+class BsplineBasis:
     r"""Abstract base class for B-spline basis function matrices (position, velocity, acceleration, jerk).
     We use an uniformly spaced knot vector u \in [0, 1], adapted if a clamped B-spline is used.
     Given a vector of control points w \in R^{n_b}, the B-spline basis matrices allow for computing paths
@@ -101,8 +100,14 @@ class BsplineBasis(abc.ABC):
         num_phase_points: int = 1024,
         device: Optional[torch.device] = None,
         dtype: torch.dtype = torch.float32,
-        **kwargs,
     ):
+        if not isinstance(degree, int) or degree < 0:
+            raise ValueError("degree must be a non-negative integer")
+        if not isinstance(num_phase_points, int) or num_phase_points < 2:
+            raise ValueError("num_phase_points must be an integer of at least 2")
+        if not dtype.is_floating_point:
+            raise ValueError("dtype must be a floating-point torch dtype")
+
         self.degree = degree
         self.is_clamped = is_clamped
         self.type_bspline = "clamped" if is_clamped else "standard"
@@ -202,8 +207,22 @@ class BsplineBasis(abc.ABC):
 
 
 class BsplineBasisClamped(BsplineBasis):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs, is_clamped=True)
+    def __init__(
+        self,
+        degree: int = 5,
+        num_control_points: int = 16,
+        num_phase_points: int = 1024,
+        device: Optional[torch.device] = None,
+        dtype: torch.dtype = torch.float32,
+    ):
+        super().__init__(
+            degree=degree,
+            num_control_points=num_control_points,
+            is_clamped=True,
+            num_phase_points=num_phase_points,
+            device=device,
+            dtype=dtype,
+        )
 
 
 if __name__ == "__main__":
