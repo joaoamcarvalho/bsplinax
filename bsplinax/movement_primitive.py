@@ -1,6 +1,7 @@
 from __future__ import annotations
+
 from dataclasses import dataclass
-from typing import Optional
+from typing import Literal, Optional
 
 import torch
 
@@ -15,10 +16,23 @@ def maybe_index(x, idx):
 
 @dataclass
 class TrajectoryRn:
+    """A sampled Euclidean trajectory with an explicit derivative domain.
+
+    ``q`` is independent of the parameterization. The derivative fields are
+    interpreted according to ``domain``: ``"phase"`` means
+    derivatives with respect to ``s`` and ``"time"`` means derivatives with
+    respect to ``t``.
+    """
+
     q: Optional[torch.Tensor] = None
     dq: Optional[torch.Tensor] = None
     ddq: Optional[torch.Tensor] = None
     dddq: Optional[torch.Tensor] = None
+    domain: Literal["phase", "time"] = "time"
+
+    def __post_init__(self) -> None:
+        if self.domain not in ("phase", "time"):
+            raise ValueError("domain must be 'phase' or 'time'")
 
     def __getitem__(self, idx) -> "TrajectoryRn":
         return TrajectoryRn(
@@ -26,10 +40,11 @@ class TrajectoryRn:
             dq=maybe_index(self.dq, idx),
             ddq=maybe_index(self.ddq, idx),
             dddq=maybe_index(self.dddq, idx),
+            domain=self.domain,
         )
 
 
-def create_trajectory_rn(positions: torch.tensor) -> TrajectoryRn:
+def create_trajectory_rn(positions: torch.Tensor) -> TrajectoryRn:
     """
     Helper to create a TrajectoryRn from positions.
 
@@ -150,17 +165,17 @@ class BsplineMP:
     def _apply_boundary_derivatives_vector(
         self,
         control_points: torch.Tensor,
-        vel_initial: Optional[torch.Tensor],
-        vel_final: Optional[torch.Tensor],
-        acc_initial: Optional[torch.Tensor],
-        acc_final: Optional[torch.Tensor],
+        dq_dt_initial: Optional[torch.Tensor],
+        dq_dt_final: Optional[torch.Tensor],
+        d2q_dt2_initial: Optional[torch.Tensor],
+        d2q_dt2_final: Optional[torch.Tensor],
     ) -> torch.Tensor:
         """
         Enforce boundary velocity and acceleration conditions on vector-valued control points.
 
         - control_points: [*add_dim, num_ctrl, dof]
-        - vel_*:          [*add_dim, dof] in time units
-        - acc_*:          [*add_dim, dof] in time units
+        - dq_dt_*:        [*add_dim, dof]
+        - d2q_dt2_*:      [*add_dim, dof]
         """
         assert control_points is not None
         dim = control_points.shape[-1]
@@ -172,16 +187,16 @@ class BsplineMP:
             return x
 
         # Defaults to zeros if not provided
-        vel_initial = default_like(vel_initial)
-        vel_final = default_like(vel_final)
-        acc_initial = default_like(acc_initial)
-        acc_final = default_like(acc_final)
+        dq_dt_initial = default_like(dq_dt_initial)
+        dq_dt_final = default_like(dq_dt_final)
+        d2q_dt2_initial = default_like(d2q_dt2_initial)
+        d2q_dt2_final = default_like(d2q_dt2_final)
 
-        # Phase/time scalars
-        r0 = self.phase_time.r[0]
-        rT = self.phase_time.r[-1]
-        dr0 = self.phase_time.dr_ds[0]
-        drT = self.phase_time.dr_ds[-1]
+        # Phase rate r(s) = ds/dt and its phase derivative.
+        ds_dt_initial = self.phase_time.r[0]
+        ds_dt_final = self.phase_time.r[-1]
+        dr_ds_initial = self.phase_time.dr_ds[0]
+        dr_ds_final = self.phase_time.dr_ds[-1]
 
         # Basis values at boundaries
         dB0 = self.bspline_basis.dB_ds[0, 0]
@@ -196,23 +211,23 @@ class BsplineMP:
         d2BTm2 = self.bspline_basis.d2B_ds2[-1, -3]
 
         # Velocities in phase
-        dp_ds_initial = vel_initial / r0
-        dp_ds_final = vel_final / rT
+        dq_ds_initial = dq_dt_initial / ds_dt_initial
+        dq_ds_final = dq_dt_final / ds_dt_final
 
         # We must not do in-place ops that break autograd; create a copy
         cp = control_points.clone()
 
         # Set first derivative constraints (indices 1 and -2)
-        cp[..., 1, :] = cp[..., 0, :] - dp_ds_initial / dB0
-        cp[..., -2, :] = cp[..., -1, :] - dp_ds_final / dBT
+        cp[..., 1, :] = cp[..., 0, :] - dq_ds_initial / dB0
+        cp[..., -2, :] = cp[..., -1, :] - dq_ds_final / dBT
 
-        # Accelerations in phase
-        d2p_ds2_initial = (acc_initial - dp_ds_initial * dr0 * r0) / (r0**2)
-        d2p_ds2_final = (acc_final - dp_ds_final * drT * rT) / (rT**2)
+        # Convert d2q/dt2 to d2q/ds2 using d2s/dt2 = dr/ds * ds/dt.
+        d2q_ds2_initial = (d2q_dt2_initial - dq_ds_initial * dr_ds_initial * ds_dt_initial) / ds_dt_initial**2
+        d2q_ds2_final = (d2q_dt2_final - dq_ds_final * dr_ds_final * ds_dt_final) / ds_dt_final**2
 
         # Set second derivative constraints (indices 2 and -3)
-        cp[..., 2, :] = (d2p_ds2_initial - d2B00 * cp[..., 0, :] - d2B01 * cp[..., 1, :]) / d2B02
-        cp[..., -3, :] = (d2p_ds2_final - d2BTT * cp[..., -1, :] - d2BTm1 * cp[..., -2, :]) / d2BTm2
+        cp[..., 2, :] = (d2q_ds2_initial - d2B00 * cp[..., 0, :] - d2B01 * cp[..., 1, :]) / d2B02
+        cp[..., -3, :] = (d2q_ds2_final - d2BTT * cp[..., -1, :] - d2BTm1 * cp[..., -2, :]) / d2BTm2
 
         return cp
 
@@ -278,7 +293,13 @@ class BsplineMPRn(BsplineMP):
         d2q_dt2_final: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         """
-        Fit control points to the provided trajectory data while enforcing optional boundary constraints.
+        Fit control points to time-parameterized trajectory data.
+
+        The ``dq`` and ``ddq`` fields must be derivatives with respect to
+        time. They are converted to phase derivatives before fitting the
+        B-spline path. Position-only data is independent of the derivative
+        domain.
+
         min_w ||B_data w - p_data||^2
         s.t. A w = c
         where:
@@ -290,6 +311,12 @@ class BsplineMPRn(BsplineMP):
 
         We solve this using a constrained least squares approach with the method of null space projection.
         """
+        has_derivatives = any(value is not None for value in (trajectory.dq, trajectory.ddq, trajectory.dddq))
+        if trajectory.domain != "time" and has_derivatives:
+            raise ValueError("fit_to_trajectory expects trajectory derivatives with respect to time")
+        if trajectory.dddq is not None:
+            raise ValueError("fit_to_trajectory does not support third-derivative observations")
+
         data_rows = []
         data_rhs = []
 
@@ -435,7 +462,7 @@ class BsplineMPRn(BsplineMP):
         # Prepare trajectory subset based on use_velocity
         traj_to_fit = trajectory
         if not use_velocity:
-            traj_to_fit = TrajectoryRn(q=trajectory.q, dq=None, ddq=None)
+            traj_to_fit = TrajectoryRn(q=trajectory.q, domain=trajectory.domain)
 
         if not adaptive:
             return self.fit_to_trajectory(
@@ -485,7 +512,7 @@ class BsplineMPRn(BsplineMP):
                 continue
 
             # Evaluate
-            traj_pred = self.get_trajectory()
+            traj_pred = self.get_time_trajectory()
 
             # Compute MSE (Position only)
             if trajectory.q is not None:
@@ -591,36 +618,47 @@ class BsplineMPRn(BsplineMP):
         self.control_points = cp_new
         return self.control_points
 
-    def get_trajectory(self, control_points: Optional[torch.Tensor] = None, in_phase: bool = False) -> TrajectoryRn:
-        """
-        Args:
-          control_points : Optional [*add_dim, num of control points, dof]
-          in_phase:  Default is False implies Trajectory is time space
-        """
+    def get_phase_trajectory(self, control_points: Optional[torch.Tensor] = None) -> TrajectoryRn:
+        """Evaluate position and its derivatives with respect to phase ``s``."""
         if control_points is None:
             control_points = self.control_points
-        p = self.bspline_basis.evaluate(control_points)
-        dp_ds = self.bspline_basis.evaluate(control_points, derivative_order=1)
-        d2p_ds2 = self.bspline_basis.evaluate(control_points, derivative_order=2)
-        d3p_ds3 = self.bspline_basis.evaluate(control_points, derivative_order=3)
+        return TrajectoryRn(
+            q=self.bspline_basis.evaluate(control_points),
+            dq=self.bspline_basis.evaluate(control_points, derivative_order=1),
+            ddq=self.bspline_basis.evaluate(control_points, derivative_order=2),
+            dddq=self.bspline_basis.evaluate(control_points, derivative_order=3),
+            domain="phase",
+        )
+
+    def get_time_trajectory(self, control_points: Optional[torch.Tensor] = None) -> TrajectoryRn:
+        r"""Evaluate position and its derivatives with respect to time ``t``.
+
+        The phase rate is ``r(s) = ds/dt``. The conversion uses the chain
+        rule, including all terms through the third time derivative.
+        """
+        phase = self.get_phase_trajectory(control_points)
+        ds_dt = self.phase_time.r[..., None]
+        d2s_dt2 = self.phase_time.dr_ds[..., None] * ds_dt
+        d3s_dt3 = self.phase_time.d2r_ds2[..., None] * ds_dt**2 + self.phase_time.dr_ds[..., None] ** 2 * ds_dt
+
+        return TrajectoryRn(
+            q=phase.q,
+            dq=phase.dq * ds_dt,
+            ddq=phase.ddq * ds_dt**2 + phase.dq * d2s_dt2,
+            dddq=phase.dddq * ds_dt**3 + 3.0 * phase.ddq * ds_dt * d2s_dt2 + phase.dq * d3s_dt3,
+            domain="time",
+        )
+
+    def get_trajectory(self, control_points: Optional[torch.Tensor] = None, in_phase: bool = False) -> TrajectoryRn:
+        """Evaluate a trajectory.
+
+        This compatibility method defaults to time derivatives. Prefer
+        :meth:`get_time_trajectory` or :meth:`get_phase_trajectory` in new
+        code so the derivative domain is explicit at the call site.
+        """
         if in_phase:
-            # Trajectory in phase
-            return TrajectoryRn(q=p, dq=dp_ds, ddq=d2p_ds2, dddq=d3p_ds3)
-        else:
-            # Trajectory in time
-            r_s = self.phase_time.r[..., None]
-            dr_ds = self.phase_time.dr_ds[..., None]
-            d2r_ds2 = self.phase_time.d2r_ds2[..., None]
-            return TrajectoryRn(
-                q=p,
-                dq=dp_ds * r_s,
-                ddq=d2p_ds2 * r_s**2 + dp_ds * dr_ds * r_s,
-                dddq=d3p_ds3 * r_s**3
-                + d2p_ds2 * 2 * dr_ds * r_s**2
-                + d2p_ds2 * dr_ds * r_s**2
-                + dp_ds * d2r_ds2 * r_s**2
-                + dp_ds * dr_ds**2 * r_s**2,
-            )
+            return self.get_phase_trajectory(control_points)
+        return self.get_time_trajectory(control_points)
 
 
 if __name__ == "__main__":
@@ -633,5 +671,5 @@ if __name__ == "__main__":
     bmp.set_control_points(control_points)
     bmp.set_boundary_derivatives_to_zero()
     bmp.set_boundary_conditions(q_initial=control_points[..., 0, :], q_final=control_points[..., -1, :])
-    trajectory = bmp.get_trajectory()
+    trajectory = bmp.get_time_trajectory()
     print("Trajectory q shape:", trajectory.q.shape)

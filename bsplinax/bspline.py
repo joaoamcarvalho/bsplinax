@@ -1,8 +1,8 @@
 import abc
+from typing import Optional
 
 import torch
 import torch.func as tf
-from typing import Optional
 
 torch.set_float32_matmul_precision("high")
 
@@ -91,6 +91,8 @@ class BsplineBasis(abc.ABC):
     partition of unity property, since \sum_{i=0}^{n_b-1} dB_ds_i(s) != 0.
     """
 
+    _DERIVATIVE_MATRIX_NAMES = ("B", "dB_ds", "d2B_ds2", "d3B_ds3")
+
     def __init__(
         self,
         degree: int = 5,
@@ -112,8 +114,7 @@ class BsplineBasis(abc.ABC):
 
     def basis_at(self, s: torch.Tensor, derivative_order: int = 0) -> torch.Tensor:
         """Evaluate the basis or one of its derivatives at arbitrary phase values."""
-        if not 0 <= derivative_order <= 3:
-            raise ValueError(f"derivative_order must be in [0, 3], got {derivative_order}")
+        self._validate_derivative_order(derivative_order)
 
         s = torch.as_tensor(s, device=self.device, dtype=self.dtype)
 
@@ -132,27 +133,35 @@ class BsplineBasis(abc.ABC):
         values = tf.vmap(derivative_fn)(s.reshape(-1))
         return values.reshape(s.shape + (self.num_control_points,)).clone()
 
-    def evaluate(self, control_points: torch.Tensor, derivative_order: int = 0) -> torch.Tensor:
-        """Evaluate a sampled B-spline curve or derivative from its control points."""
+    @classmethod
+    def _validate_derivative_order(cls, derivative_order: int) -> None:
+        max_order = len(cls._DERIVATIVE_MATRIX_NAMES) - 1
+        if not 0 <= derivative_order <= max_order:
+            raise ValueError(f"derivative_order must be in [0, {max_order}], got {derivative_order}")
+
+    def _prepare_control_points(self, control_points: torch.Tensor) -> torch.Tensor:
         control_points = torch.as_tensor(control_points, device=self.device, dtype=self.dtype)
+        if control_points.ndim == 0:
+            raise ValueError("control_points must have at least one dimension")
+
         control_point_axis = -1 if control_points.ndim == 1 else -2
         if control_points.shape[control_point_axis] != self.num_control_points:
             raise ValueError(
                 f"Expected {self.num_control_points} control points, got shape {tuple(control_points.shape)}"
             )
-        basis_matrices = (self.B, self.dB_ds, self.d2B_ds2, self.d3B_ds3)
-        if not 0 <= derivative_order < len(basis_matrices):
-            raise ValueError(f"derivative_order must be in [0, 3], got {derivative_order}")
-        return basis_matrices[derivative_order] @ control_points
+        return control_points
+
+    def _basis_matrix(self, derivative_order: int) -> torch.Tensor:
+        self._validate_derivative_order(derivative_order)
+        return getattr(self, self._DERIVATIVE_MATRIX_NAMES[derivative_order])
+
+    def evaluate(self, control_points: torch.Tensor, derivative_order: int = 0) -> torch.Tensor:
+        """Evaluate a sampled B-spline curve or derivative from its control points."""
+        return self._basis_matrix(derivative_order) @ self._prepare_control_points(control_points)
 
     def evaluate_at(self, s: torch.Tensor, control_points: torch.Tensor, derivative_order: int = 0) -> torch.Tensor:
         """Evaluate a B-spline curve or derivative at arbitrary phase values."""
-        control_points = torch.as_tensor(control_points, device=self.device, dtype=self.dtype)
-        control_point_axis = -1 if control_points.ndim == 1 else -2
-        if control_points.shape[control_point_axis] != self.num_control_points:
-            raise ValueError(
-                f"Expected {self.num_control_points} control points, got shape {tuple(control_points.shape)}"
-            )
+        control_points = self._prepare_control_points(control_points)
         return self.basis_at(s, derivative_order=derivative_order) @ control_points
 
     def get_basis_functions(self, num_control_points: int):

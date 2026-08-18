@@ -57,8 +57,8 @@ if __name__ == "__main__":
         dq_dt_final=dq_dt_final,
     )
 
-    # Reconstruction (get_trajectory likely returns tensors inside a TrajectoryRn-like object)
-    traj_pred = bmp.get_trajectory()
+    # Reconstruction with derivatives explicitly taken with respect to time.
+    traj_pred = bmp.get_time_trajectory()
 
     q_data = traj_data.q[0]
     dq_data = traj_data.dq[0]

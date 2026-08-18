@@ -4,7 +4,7 @@ import pytest
 
 from bsplinax.bspline import BsplineBasisClamped, bspline_basis_at_s
 from bsplinax.movement_primitive import BsplineMPRn
-from bsplinax.phase_time import PhaseTime, PhaseTimeLinear, PhaseTimeParabola
+from bsplinax.phase_time import PhaseTime, PhaseTimeExponentialDecay, PhaseTimeLinear, PhaseTimeParabola
 
 from scipy.interpolate import BSpline
 from scipy.spatial import ConvexHull
@@ -104,6 +104,41 @@ def test_basis_evaluation_helpers_match_sampled_matrices(derivative_order: int):
     torch.testing.assert_close(arbitrary_curve, sampled_curve[sample_indices])
 
 
+def test_basis_evaluation_supports_batched_vector_control_points():
+    basis = BsplineBasisClamped(degree=3, num_control_points=8, num_phase_points=32)
+    control_points = torch.arange(48, dtype=torch.float32).reshape(3, 8, 2)
+
+    curve = basis.evaluate(control_points)
+    curve_at_samples = basis.evaluate_at(basis.ss[[3, 17]], control_points)
+
+    assert curve.shape == (3, 32, 2)
+    assert curve_at_samples.shape == (3, 2, 2)
+    torch.testing.assert_close(curve_at_samples, curve[:, [3, 17]])
+
+
+@pytest.mark.parametrize("method_name", ["evaluate", "evaluate_at"])
+def test_basis_evaluation_rejects_invalid_control_point_shapes(method_name: str):
+    basis = BsplineBasisClamped(degree=3, num_control_points=8, num_phase_points=32)
+    method = getattr(basis, method_name)
+    args = (torch.tensor(0.5), torch.tensor(1.0)) if method_name == "evaluate_at" else (torch.tensor(1.0),)
+
+    with pytest.raises(ValueError, match="at least one dimension"):
+        method(*args)
+
+
+@pytest.mark.parametrize("method_name", ["basis_at", "evaluate", "evaluate_at"])
+def test_basis_evaluation_rejects_unsupported_derivative_order(method_name: str):
+    basis = BsplineBasisClamped(degree=3, num_control_points=8, num_phase_points=32)
+    method = getattr(basis, method_name)
+    control_points = torch.zeros(8)
+    args = (torch.tensor(0.5), control_points) if method_name == "evaluate_at" else (control_points,)
+    if method_name == "basis_at":
+        args = (torch.tensor(0.5),)
+
+    with pytest.raises(ValueError, match=r"derivative_order must be in \[0, 3\]"):
+        method(*args, derivative_order=4)
+
+
 def test_bspline_requires_more_control_points_than_degree():
     with pytest.raises(ValueError, match="at least 5 control points"):
         BsplineBasisClamped(degree=4, num_control_points=4)
@@ -145,7 +180,7 @@ def test_bspline_movement_primitive():
     bmp.set_control_points(control_points)
     bmp.set_boundary_derivatives_to_zero()
     bmp.set_boundary_conditions(q_initial=control_points[..., 0, :], q_final=control_points[..., -1, :])
-    trajectory = bmp.get_trajectory()
+    trajectory = bmp.get_time_trajectory()
 
     assert torch.allclose(trajectory.q[..., 0, :], control_points[..., 0, :])
     assert torch.allclose(trajectory.q[..., -1, :], control_points[..., -1, :])
@@ -165,11 +200,59 @@ def test_bspline_movement_primitive():
         d2q_dt2_initial=d2q_dt2_initial,
         d2q_dt2_final=d2q_dt2_final,
     )
-    trajectory = bmp.get_trajectory()
+    trajectory = bmp.get_time_trajectory()
     assert torch.allclose(trajectory.dq[..., 0, :], dq_dt_initial)
     assert torch.allclose(trajectory.dq[..., -1, :], dq_dt_final)
     assert torch.allclose(trajectory.ddq[..., 0, :], d2q_dt2_initial)
     assert torch.allclose(trajectory.ddq[..., -1, :], d2q_dt2_final, atol=1e-5)
+
+
+def test_phase_and_time_trajectory_domains_are_explicit():
+    bmp = BsplineMPRn(degree=3, num_control_points=8, num_phase_points=32)
+    bmp.set_control_points(torch.linspace(0.0, 1.0, 8).reshape(1, 8, 1))
+
+    phase_trajectory = bmp.get_phase_trajectory()
+    time_trajectory = bmp.get_time_trajectory()
+
+    assert phase_trajectory.domain == "phase"
+    assert time_trajectory.domain == "time"
+    assert phase_trajectory[0].domain == "phase"
+    torch.testing.assert_close(bmp.get_trajectory(in_phase=True).dq, phase_trajectory.dq)
+    torch.testing.assert_close(bmp.get_trajectory().dq, time_trajectory.dq)
+
+    with pytest.raises(ValueError, match="derivatives with respect to time"):
+        bmp.fit_to_trajectory(phase_trajectory)
+
+
+def test_phase_to_time_derivatives_follow_chain_rule_through_third_order():
+    bmp = BsplineMPRn(
+        degree=3,
+        num_control_points=8,
+        num_phase_points=41,
+        total_duration=2.0,
+        dtype=torch.float64,
+        phase_time_cls=PhaseTimeExponentialDecay,
+        phase_time_kwargs={"decay_rate": 1.2},
+    )
+    control_points = torch.tensor([-0.2, 0.1, 0.7, -0.4, 0.3, 1.0, 0.8, 1.4], dtype=torch.float64).reshape(1, 8, 1)
+    bmp.set_control_points(control_points)
+
+    sample_index = 17
+    phase = bmp.bspline_basis.ss[sample_index]
+    time = bmp.phase_time.phi_s(phase)
+    time_trajectory = bmp.get_time_trajectory()
+
+    def position_at_time(t):
+        s = bmp.phase_time.phi_inv_t(t)
+        return bmp.bspline_basis.evaluate_at(s, control_points[0])
+
+    velocity_fn = torch.func.jacrev(position_at_time)
+    acceleration_fn = torch.func.jacrev(velocity_fn)
+    jerk_fn = torch.func.jacrev(acceleration_fn)
+
+    torch.testing.assert_close(time_trajectory.dq[0, sample_index], velocity_fn(time))
+    torch.testing.assert_close(time_trajectory.ddq[0, sample_index], acceleration_fn(time))
+    torch.testing.assert_close(time_trajectory.dddq[0, sample_index], jerk_fn(time))
 
 
 def inside_convex_hull(points: torch.Tensor, hull: ConvexHull, tol: float = 1e-6) -> bool:
@@ -210,7 +293,7 @@ def test_convex_hull_property_Rn(dof, degree=3):
     control_points[1:-1] = control_points[1:-1] + 0.05 * torch.randn_like(control_points[1:-1])
     bmp.set_control_points(control_points[None, ...])
     bmp.set_boundary_derivatives_to_zero()
-    trajectory = bmp.get_trajectory(in_phase=True)
+    trajectory = bmp.get_phase_trajectory()
     assert curve_inside_convex_hull(trajectory.q.squeeze(0), control_points), (
         f"Convex hull property failed for dof={dof}"
     )

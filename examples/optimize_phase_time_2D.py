@@ -42,7 +42,7 @@ if __name__ == "__main__":
 
     # Freeze this spatial path. q_s and q_ss are data for the timing problem,
     # not optimization variables.
-    path = bmp.get_trajectory(in_phase=True)
+    path = bmp.get_phase_trajectory()
     fixed_positions = path.q.detach().clone()
     q_s = path.dq[0]
     q_ss = path.ddq[0]
@@ -62,7 +62,7 @@ if __name__ == "__main__":
 
     # Reuse the exact same configuration control points with the optimized timing.
     bmp.phase_time = optimization.phase_time
-    trajectory = bmp.get_trajectory()
+    trajectory = bmp.get_time_trajectory()
     torch.testing.assert_close(trajectory.q, fixed_positions, rtol=0.0, atol=0.0)
 
     q = trajectory.q[0]

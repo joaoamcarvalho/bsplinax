@@ -45,8 +45,8 @@ if __name__ == "__main__":
     bmp.set_constraint_at_time(t_des, q=q_des, dq_dt=dq_dt_des, d2q_dt2=d2q_dt2_des)
 
     # Compute trajectories
-    traj_t = bmp.get_trajectory()
-    traj_s = bmp.get_trajectory(in_phase=True)
+    traj_t = bmp.get_time_trajectory()
+    traj_s = bmp.get_phase_trajectory()
 
     # remove the additional dummy batch dim
     bmp.control_points = bmp.control_points.squeeze(0)
