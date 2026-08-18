@@ -1,4 +1,11 @@
-from .phase_time import PhaseTime, PhaseTimeLinear, PhaseTimeParabola, PhaseTimeExponentialDecay
+from .phase_time import (
+    PhaseTime,
+    PhaseTimeBspline,
+    PhaseTimeExponentialDecay,
+    PhaseTimeLinear,
+    PhaseTimeOptimizationResult,
+    PhaseTimeParabola,
+)
 from .bspline import BsplineBasis, BsplineBasisClamped
 from .movement_primitive import BsplineMP, BsplineMPRn, TrajectoryRn
 
@@ -7,6 +14,8 @@ __all__ = [
     "PhaseTimeLinear",
     "PhaseTimeParabola",
     "PhaseTimeExponentialDecay",
+    "PhaseTimeBspline",
+    "PhaseTimeOptimizationResult",
     "BsplineBasis",
     "BsplineBasisClamped",
     "BsplineMP",

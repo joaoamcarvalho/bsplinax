@@ -599,10 +599,10 @@ class BsplineMPRn(BsplineMP):
         """
         if control_points is None:
             control_points = self.control_points
-        p = self.bspline_basis.B @ control_points
-        dp_ds = self.bspline_basis.dB_ds @ control_points
-        d2p_ds2 = self.bspline_basis.d2B_ds2 @ control_points
-        d3p_ds3 = self.bspline_basis.d3B_ds3 @ control_points
+        p = self.bspline_basis.evaluate(control_points)
+        dp_ds = self.bspline_basis.evaluate(control_points, derivative_order=1)
+        d2p_ds2 = self.bspline_basis.evaluate(control_points, derivative_order=2)
+        d3p_ds3 = self.bspline_basis.evaluate(control_points, derivative_order=3)
         if in_phase:
             # Trajectory in phase
             return TrajectoryRn(q=p, dq=dp_ds, ddq=d2p_ds2, dddq=d3p_ds3)

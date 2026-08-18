@@ -83,6 +83,27 @@ def test_basis_is_half_open_but_sampled_clamped_basis_includes_right_limit():
     assert basis.B[-1, -1] == 1.0
 
 
+@pytest.mark.parametrize("derivative_order", range(4))
+def test_basis_evaluation_helpers_match_sampled_matrices(derivative_order: int):
+    basis = BsplineBasisClamped(
+        degree=3,
+        num_control_points=8,
+        num_phase_points=32,
+        dtype=torch.float64,
+    )
+    control_points = torch.linspace(0.0, 1.0, basis.num_control_points, dtype=torch.float64)
+    sample_indices = torch.tensor([0, 11, 31])
+
+    sampled_curve = basis.evaluate(control_points, derivative_order=derivative_order)
+    arbitrary_curve = basis.evaluate_at(
+        basis.ss[sample_indices],
+        control_points,
+        derivative_order=derivative_order,
+    )
+
+    torch.testing.assert_close(arbitrary_curve, sampled_curve[sample_indices])
+
+
 def test_bspline_requires_more_control_points_than_degree():
     with pytest.raises(ValueError, match="at least 5 control points"):
         BsplineBasisClamped(degree=4, num_control_points=4)

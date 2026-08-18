@@ -110,6 +110,51 @@ class BsplineBasis(abc.ABC):
 
         self.get_basis_functions(num_control_points)
 
+    def basis_at(self, s: torch.Tensor, derivative_order: int = 0) -> torch.Tensor:
+        """Evaluate the basis or one of its derivatives at arbitrary phase values."""
+        if not 0 <= derivative_order <= 3:
+            raise ValueError(f"derivative_order must be in [0, 3], got {derivative_order}")
+
+        s = torch.as_tensor(s, device=self.device, dtype=self.dtype)
+
+        def basis_fn(value: torch.Tensor) -> torch.Tensor:
+            return bspline_basis_at_s(
+                value,
+                self.knots,
+                self.degree,
+                _extend_right_endpoint=self.is_clamped,
+            )
+
+        derivative_fn = basis_fn
+        for _ in range(derivative_order):
+            derivative_fn = tf.jacrev(derivative_fn)
+
+        values = tf.vmap(derivative_fn)(s.reshape(-1))
+        return values.reshape(s.shape + (self.num_control_points,)).clone()
+
+    def evaluate(self, control_points: torch.Tensor, derivative_order: int = 0) -> torch.Tensor:
+        """Evaluate a sampled B-spline curve or derivative from its control points."""
+        control_points = torch.as_tensor(control_points, device=self.device, dtype=self.dtype)
+        control_point_axis = -1 if control_points.ndim == 1 else -2
+        if control_points.shape[control_point_axis] != self.num_control_points:
+            raise ValueError(
+                f"Expected {self.num_control_points} control points, got shape {tuple(control_points.shape)}"
+            )
+        basis_matrices = (self.B, self.dB_ds, self.d2B_ds2, self.d3B_ds3)
+        if not 0 <= derivative_order < len(basis_matrices):
+            raise ValueError(f"derivative_order must be in [0, 3], got {derivative_order}")
+        return basis_matrices[derivative_order] @ control_points
+
+    def evaluate_at(self, s: torch.Tensor, control_points: torch.Tensor, derivative_order: int = 0) -> torch.Tensor:
+        """Evaluate a B-spline curve or derivative at arbitrary phase values."""
+        control_points = torch.as_tensor(control_points, device=self.device, dtype=self.dtype)
+        control_point_axis = -1 if control_points.ndim == 1 else -2
+        if control_points.shape[control_point_axis] != self.num_control_points:
+            raise ValueError(
+                f"Expected {self.num_control_points} control points, got shape {tuple(control_points.shape)}"
+            )
+        return self.basis_at(s, derivative_order=derivative_order) @ control_points
+
     def get_basis_functions(self, num_control_points: int):
         if num_control_points < self.degree + 1:
             raise ValueError(
@@ -138,34 +183,13 @@ class BsplineBasis(abc.ABC):
         # the clamped final row is filled with the polynomial's left limit below.
         self.ss = torch.linspace(0, 1, self.num_phase_points, device=self.device, dtype=self.dtype)
 
-        # Store basis and derivatives matrices evaluated at all phase points
-        def f_aux(s: torch.Tensor) -> torch.Tensor:
-            return bspline_basis_at_s(s, self.knots, self.degree)
-
-        self.B = tf.vmap(f_aux)(self.ss)
-
-        # For derivatives above the polynomial degree, torch.func can return an
-        # expanded zero tensor whose columns share storage (that is, stride 0).
-        # Materialize the results because clamped splines overwrite their endpoint
-        # rows below.
-        self.dB_ds = tf.vmap(tf.jacrev(f_aux))(self.ss).clone()
-        self.d2B_ds2 = tf.vmap(tf.jacrev(tf.jacrev(f_aux)))(self.ss).clone()
-        self.d3B_ds3 = tf.vmap(tf.jacrev(tf.jacrev(tf.jacrev(f_aux))))(self.ss).clone()
-
-        if self.is_clamped:
-
-            def f_right_limit(s: torch.Tensor) -> torch.Tensor:
-                return bspline_basis_at_s(s, self.knots, self.degree, _extend_right_endpoint=True)
-
-            # Do not evaluate the half-open basis at phase 1. Instead, evaluate
-            # the polynomial selected by the final non-empty knot span and let
-            # autograd derive its exact one-sided value and derivatives. This
-            # works for arbitrary knot spacing and avoids uniform-knot stencils.
-            right_endpoint = self.knots[-1]
-            self.B[-1] = f_right_limit(right_endpoint)
-            self.dB_ds[-1] = tf.jacrev(f_right_limit)(right_endpoint)
-            self.d2B_ds2[-1] = tf.jacrev(tf.jacrev(f_right_limit))(right_endpoint)
-            self.d3B_ds3[-1] = tf.jacrev(tf.jacrev(tf.jacrev(f_right_limit)))(right_endpoint)
+        # Store the basis and its first three derivatives on the phase grid.
+        # ``basis_at`` also evaluates the exact one-sided endpoint values for a
+        # clamped B-spline.
+        self.B = self.basis_at(self.ss)
+        self.dB_ds = self.basis_at(self.ss, derivative_order=1)
+        self.d2B_ds2 = self.basis_at(self.ss, derivative_order=2)
+        self.d3B_ds3 = self.basis_at(self.ss, derivative_order=3)
 
 
 class BsplineBasisClamped(BsplineBasis):
