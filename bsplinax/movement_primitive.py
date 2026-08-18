@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from typing import Literal, Optional
 
@@ -16,7 +15,7 @@ from bsplinax.parameterization import (
     time_to_phase_velocity,
 )
 from bsplinax.phase_time import PhaseTime, PhaseTimeLinear
-from .utils import solve_least_squares
+from bsplinax.utils import solve_least_squares
 
 
 def maybe_index(x, idx):
@@ -547,124 +546,6 @@ class BsplineMPRn(BsplineMP):
 
         self.set_control_points(control_points)  # [*add_dim, n_ctrl, dof]
         return control_points
-
-    def fit(
-        self,
-        trajectory: TrajectoryRn,
-        adaptive: bool = False,
-        max_num_control_points: int = 20,
-        mse_threshold: float = 1e-4,
-        use_velocity: bool = False,
-        q_initial: Optional[torch.Tensor] = None,
-        q_final: Optional[torch.Tensor] = None,
-        dq_dt_initial: Optional[torch.Tensor] = None,
-        dq_dt_final: Optional[torch.Tensor] = None,
-        d2q_dt2_initial: Optional[torch.Tensor] = None,
-        d2q_dt2_final: Optional[torch.Tensor] = None,
-    ) -> torch.Tensor:
-        """
-        Fit control points to the provided trajectory.
-
-        Args:
-            trajectory: Target trajectory.
-            adaptive: If True, finds the minimum number of control points (up to max_num_control_points)
-                      that satisfies the mse_threshold.
-            max_num_control_points: Maximum number of control points to try in adaptive mode.
-            mse_threshold: MSE threshold for adaptive mode.
-            use_velocity: If True, uses velocity data from trajectory for fitting.
-            q_initial: Initial position constraint.
-            q_final: Final position constraint.
-            dq_dt_initial: Initial velocity constraint.
-            dq_dt_final: Final velocity constraint.
-            d2q_dt2_initial: Initial acceleration constraint.
-            d2q_dt2_final: Final acceleration constraint.
-
-        Returns:
-            Fitted control points.
-        """
-        # Prepare trajectory subset based on use_velocity
-        traj_to_fit = trajectory
-        if not use_velocity:
-            traj_to_fit = TrajectoryRn(q=trajectory.q, domain=trajectory.domain)
-
-        if not adaptive:
-            return self.fit_to_trajectory(
-                traj_to_fit,
-                q_initial,
-                q_final,
-                dq_dt_initial,
-                dq_dt_final,
-                d2q_dt2_initial,
-                d2q_dt2_final,
-            )
-
-        if trajectory.q is None:
-            raise ValueError("Adaptive fitting requires trajectory.q to compute the fitting error")
-        if not isinstance(max_num_control_points, int) or max_num_control_points < self.degree + 1:
-            raise ValueError(f"max_num_control_points must be at least {self.degree + 1}")
-        if not math.isfinite(mse_threshold) or mse_threshold < 0.0:
-            raise ValueError("mse_threshold must be non-negative")
-
-        target_positions = torch.as_tensor(trajectory.q, **self._tensor_options)
-
-        best_cps = None
-        best_n = None
-        min_mse = float("inf")
-
-        start_n = self.degree + 1
-        original_degree = self.degree
-        original_num_phase = self.bspline_basis.num_phase_points
-        original_device = self.bspline_basis.device
-        original_dtype = self.bspline_basis.dtype
-
-        for n in range(start_n, max_num_control_points + 1):
-            self.bspline_basis = BsplineBasisClamped(
-                degree=original_degree,
-                num_control_points=n,
-                num_phase_points=original_num_phase,
-                device=original_device,
-                dtype=original_dtype,
-            )
-            self.control_points = None
-            self.batch_shape = None
-            self.pad_size = 0
-            self.boundary_derivatives_set = False
-
-            cps = self.fit_to_trajectory(
-                traj_to_fit,
-                q_initial,
-                q_final,
-                dq_dt_initial,
-                dq_dt_final,
-                d2q_dt2_initial,
-                d2q_dt2_final,
-            )
-
-            traj_pred = self.get_time_trajectory()
-            mse = torch.mean((target_positions - traj_pred.q) ** 2).item()
-
-            if mse < min_mse:
-                min_mse = mse
-                best_cps = cps.clone()
-                best_n = n
-
-            if mse < mse_threshold:
-                break
-
-        if best_cps is None or best_n is None:
-            raise RuntimeError("Adaptive fitting did not produce a candidate solution")
-
-        if self.num_control_points != best_n:
-            self.bspline_basis = BsplineBasisClamped(
-                degree=original_degree,
-                num_control_points=best_n,
-                num_phase_points=original_num_phase,
-                device=original_device,
-                dtype=original_dtype,
-            )
-            self.set_control_points(best_cps)
-
-        return self.control_points
 
     def set_constraint_at_time(
         self,

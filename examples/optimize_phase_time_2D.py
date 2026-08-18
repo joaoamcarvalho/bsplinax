@@ -40,18 +40,18 @@ if __name__ == "__main__":
         q_final=q_data[None, -1, :],
     )
 
-    # Freeze this spatial path. q_s and q_ss are data for the timing problem,
-    # not optimization variables.
+    # Freeze this spatial path. Its phase derivatives are data for the timing
+    # problem, not optimization variables.
     path = bmp.get_phase_trajectory()
     fixed_positions = path.q.detach().clone()
-    q_s = path.dq[0]
-    q_ss = path.ddq[0]
+    dq_ds = path.dq[0]
+    d2q_ds2 = path.ddq[0]
 
     velocity_limits = torch.tensor([0.25, 0.50], dtype=q_data.dtype)
     acceleration_limits = torch.tensor([1.00, 1.00], dtype=q_data.dtype)
     optimization = PhaseTimeBspline.optimize_for_path(
-        dq_ds=q_s,
-        d2q_ds2=q_ss,
+        dq_ds=dq_ds,
+        d2q_ds2=d2q_ds2,
         velocity_limits=velocity_limits,
         acceleration_limits=acceleration_limits,
         degree=3,

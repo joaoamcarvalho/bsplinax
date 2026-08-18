@@ -71,31 +71,6 @@ def test_movement_primitive_rejects_shared_arguments_in_phase_kwargs():
         BsplineMPRn(phase_time_kwargs={"total_duration": 2.0})
 
 
-def test_adaptive_fit_preserves_basis_dtype_and_does_not_hide_input_errors():
-    movement_primitive = BsplineMPRn(
-        degree=2,
-        num_control_points=5,
-        num_phase_points=21,
-        dtype=torch.float64,
-    )
-    phase = movement_primitive.bspline_basis.ss
-    positions = torch.stack((phase, phase**2), dim=-1).unsqueeze(0)
-
-    control_points = movement_primitive.fit(
-        TrajectoryRn(q=positions),
-        adaptive=True,
-        max_num_control_points=6,
-        mse_threshold=1e-12,
-    )
-
-    assert control_points.dtype == torch.float64
-    assert movement_primitive.bspline_basis.dtype == torch.float64
-
-    malformed = TrajectoryRn(q=torch.zeros(21, 2, dtype=torch.float64))
-    with pytest.raises(ValueError, match="Trajectory tensors must have shape"):
-        movement_primitive.fit(malformed, adaptive=True)
-
-
 def test_fit_round_trips_time_derivative_observations():
     source = BsplineMPRn(
         degree=3,

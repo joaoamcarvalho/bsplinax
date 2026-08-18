@@ -278,8 +278,8 @@ class PhaseTimeBspline(PhaseTime):
         The path samples ``q(s)`` are not optimization variables. Only the
         control points of ``r(s)`` are changed, subject to sampled constraints
 
-        ``|q_s r| <= velocity_limits`` and
-        ``|q_ss r^2 + q_s r_s r| <= acceleration_limits``.
+        ``|dq/ds * r| <= velocity_limits`` and
+        ``|d2q/ds2 * r^2 + dq/ds * dr/ds * r| <= acceleration_limits``.
 
         The nonlinear program is solved with SciPy SLSQP. Constraints are
         enforced at the supplied phase samples; increase their number when
@@ -323,20 +323,22 @@ class PhaseTimeBspline(PhaseTime):
             num_phase_points=num_phase_points,
             dtype=torch.float64,
         )
-        q_s = dq_ds.numpy()
-        q_ss = d2q_ds2.numpy()
+        dq_ds_np = dq_ds.numpy()
+        d2q_ds2_np = d2q_ds2.numpy()
         v_limit = velocity_limits.numpy()
         a_limit = acceleration_limits.numpy()
         ds = 1.0 / float(num_phase_points - 1)
 
         if initial_control_points is None:
             candidates = []
-            moving = np.abs(q_s) > 1e-12
-            curved = np.abs(q_ss) > 1e-12
+            moving = np.abs(dq_ds_np) > 1e-12
+            curved = np.abs(d2q_ds2_np) > 1e-12
             if moving.any():
-                candidates.append(np.min(np.broadcast_to(v_limit, q_s.shape)[moving] / np.abs(q_s[moving])))
+                candidates.append(np.min(np.broadcast_to(v_limit, dq_ds_np.shape)[moving] / np.abs(dq_ds_np[moving])))
             if curved.any():
-                candidates.append(np.min(np.sqrt(np.broadcast_to(a_limit, q_ss.shape)[curved] / np.abs(q_ss[curved]))))
+                candidates.append(
+                    np.min(np.sqrt(np.broadcast_to(a_limit, d2q_ds2_np.shape)[curved] / np.abs(d2q_ds2_np[curved])))
+                )
             feasible_rate = min(candidates) if candidates else 1.0
             initial = np.full(num_control_points, max(min_rate, 0.8 * feasible_rate), dtype=np.float64)
         else:
@@ -354,8 +356,13 @@ class PhaseTimeBspline(PhaseTime):
             control_points_tensor = torch.from_numpy(control_points)
             rate = basis.evaluate(control_points_tensor).numpy()
             rate_derivative = basis.evaluate(control_points_tensor, derivative_order=1).numpy()
-            velocity = phase_to_time_velocity(q_s, rate[:, None])
-            acceleration = phase_to_time_acceleration(q_s, q_ss, rate[:, None], rate_derivative[:, None])
+            velocity = phase_to_time_velocity(dq_ds_np, rate[:, None])
+            acceleration = phase_to_time_acceleration(
+                dq_ds_np,
+                d2q_ds2_np,
+                rate[:, None],
+                rate_derivative[:, None],
+            )
             velocity_margin = v_limit[None, :] ** 2 - velocity**2
             acceleration_margin = a_limit[None, :] ** 2 - acceleration**2
             return np.concatenate([velocity_margin.ravel(), acceleration_margin.ravel()])
@@ -466,7 +473,7 @@ if __name__ == "__main__":
     phase_time_linear = PhaseTimeLinear(total_duration=5.0, num_time_points=1024)
     print("Linear: r[0:5]:", phase_time_linear.r[:5].cpu().numpy(), "tt[-1]:", float(phase_time_linear.tt[-1].item()))
 
-    phase_time_parabola = PhaseTimeParabola(trajectory_duration=5.0, num_time_points=1024)
+    phase_time_parabola = PhaseTimeParabola(total_duration=5.0, num_time_points=1024)
     print(
         "Parabola: r[0:5]:",
         phase_time_parabola.r[:5].cpu().numpy(),

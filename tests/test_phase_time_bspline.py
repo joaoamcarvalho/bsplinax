@@ -89,7 +89,7 @@ def test_bspline_phase_time_rejects_nonpositive_control_points():
 
 
 def test_shortest_time_optimization_respects_velocity_limit():
-    # q(s) = s: q_s = 1 and q_ss = 0. The exact optimum under
+    # q(s) = s: dq/ds = 1 and d2q/ds2 = 0. The exact optimum under
     # |dq/dt| <= 0.5 is r(s) = 0.5 and T = 2 seconds.
     num_phase_points = 101
     dq_ds = torch.ones((num_phase_points, 1), dtype=torch.float64)
